@@ -4,10 +4,17 @@ Flow-matching models for the stochastic front dynamics of growing two-population
 biofilms (drug-sensitive majority, resistant minority), before and after treatment.
 See [`vision.md`](vision.md) for the scientific goals and roadmap.
 
-**Status:** Phases 0 and 1 are done: project setup, a shared ring data format, the
-ring extractor, a minimal Eden simulator, and an adapter for the lab's simulations
-and yeast data from [KayserLab/spatial_prediction](https://github.com/KayserLab/spatial_prediction).
-No ML code yet.
+**Status:** a CPU prototype of the full loop runs:
+- **Simulator:** the lab's lattice simulation from
+  [KayserLab/spatial_prediction](https://github.com/KayserLab/spatial_prediction), ported
+  into `refm.sim.lattice`. It is identical draw for draw to the original.
+- **Data:** ring datasets from that simulator, plus readers for its own HDF5 files (simulated
+  or yeast).
+- **Phase 2:** statistics and a boundary random-walk baseline.
+- **Phase 3:** a conditional flow-matching model.
+- **Phase 4:** calibration against repeated simulations from the same state.
+
+Real training needs a GPU: the CPU settings here use 256 bins and a small network.
 
 ## Install
 
@@ -15,6 +22,39 @@ No ML code yet.
 pip install -e ".[dev]"
 python -m pytest
 ```
+
+The model code needs PyTorch (`pip install torch`). The lattice simulator needs Pillow, SciPy
+and PyYAML, which are installed with the package.
+
+## Main workflow
+
+1. **Generate data.** Simulate 160 colonies with the lab simulation's parameter ranges.
+   Each colony gets rings from the full-resolution grid every 2 steps, plus
+   spatial_prediction-format frames. It takes about 12 s per colony on 4 cores. The run is
+   resumable.
+
+   ```bash
+   python scripts/generate_lattice_dataset.py --out data/lattice_v1 --n 160 --workers 3
+   ```
+
+2. **Train.** CPU-sized settings:
+
+   ```bash
+   python scripts/train_flow.py --data data/lattice_v1 --out runs/flow_v1 --n-bins 256 --width 32 --mults 1 2 4 4 --steps 4000 --cond-noise 0.02
+   ```
+
+3. **Calibrate.** Compare the model and the baseline against repeated simulations from
+   the same state:
+
+   ```bash
+   python scripts/calibrate.py --data data/lattice_v1 --model runs/flow_v1 --colonies 6 --members 32
+   ```
+
+4. **Export** a JSON file for the review page:
+
+   ```bash
+   python scripts/export_review.py --data data/lattice_v1 --model runs/flow_v1 --out review.json
+   ```
 
 ## Layout
 
@@ -26,6 +66,12 @@ src/refm/
   sim/eden.py      minimal two-population Eden model (numba)
   data/spatial_prediction.py  reader for the spatial_prediction HDF5 format
   sim/pipeline.py  simulate -> extract -> RingTrajectory, parallel dataset generation
+  sim/lattice.py   port of the lab lattice simulation (main simulator), restarts, export
+  stats.py         sectors, lineages, roughness, takeover time, ensemble metrics
+  baselines.py     boundary random-walk baseline (fitted alpha, D)
+  ml/data.py       training pairs and encoding (state, growth, treatment conditioning)
+  ml/model.py      circular 1D U-Net with FiLM conditioning
+  ml/flow.py       flow-matching training, Euler sampler, ensemble rollouts
   viz.py           overview figure for one trajectory
 scripts/
   generate_eden_rings.py          build an HDF5 ring dataset from the minimal Eden model
@@ -33,6 +79,10 @@ scripts/
   convert_spatial_prediction.py   spatial_prediction HDF5 (sim or yeast) -> ring dataset
   run_spatial_prediction.py       run the lab simulation, rings from its full-resolution grid
   plot_spatial_prediction.py      visual check of one spatial_prediction colony
+  generate_lattice_dataset.py     dataset from the lattice simulation (rings + lab format)
+  train_flow.py                   train the flow model
+  calibrate.py                    model and baseline vs repeated simulations
+  export_review.py                results JSON for the review page
 tests/
 ```
 
@@ -119,6 +169,33 @@ One full-size colony (161 steps on 4096²) takes about 50 s on one core. The scr
 needs no torch: if it is missing, it installs a stand-in for the torch imports in
 `src/Helper.py`, which the simulation never calls. It also casts int64 images for
 Pillow >= 11. The checkout itself is not modified.
+
+## Lattice simulation (main simulator)
+
+`refm.sim.lattice` ports `src/simulation/Simulation.py` and its numba growth kernel from
+spatial_prediction (commit 00274aa). For the same seed it reproduces the original's frames,
+counts, treatment plans, final lattice and random-generator state.
+`tests/test_lattice_equivalence.py` checks 7 configurations against a checkout. It adds:
+
+- `LatticeColony.restart(seed)`, for independent replicates from the same state
+  (calibration),
+- rings from the 4096² lattice at any step,
+- `write_spatial_prediction()`, so the generated data also works with the lab's training
+  code.
+
+The nutrient field is not ported. It is switched off in the original.
+
+**Model conditioning.** The model sees:
+- the current ring: resistant fraction, plus front shape relative to the mean radius,
+- the growth per step over the previous interval, which carries the hidden sensitive and
+  resistant growth rates,
+- Δt,
+- the share of treated steps in the interval,
+- the treatment state, and the time since treatment onset,
+- the mean radius.
+
+It predicts the next resistant fraction and the growth per step. Fitness is not given
+directly, so the same model can run on real data.
 
 ## Eden model (placeholder)
 
