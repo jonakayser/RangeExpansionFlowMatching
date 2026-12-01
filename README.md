@@ -170,6 +170,32 @@ needs no torch: if it is missing, it installs a stand-in for the torch imports i
 `src/Helper.py`, which the simulation never calls. It also casts int64 images for
 Pillow >= 11. The checkout itself is not modified.
 
+## First results (CPU prototype, `runs/flow_v1`)
+
+- **Data:** 160 colonies with the parameter ranges of `config/simulation.yaml`. 89 % of them
+  end with a front that is fully resistant or fully sensitive, decided mainly by
+  p_S/p_R − 1 (range −0.3 to +0.3). Only 18 are near-neutral.
+- **Training:** 4,000 steps, 16 min on 4 CPU threads. Validation loss 0.019.
+- **Treated calibration:** 3 colonies, 32 simulator restarts each, full treatment from step 80.
+  - Model and baseline both predict the final takeover.
+  - The model reproduces front roughness much better (W1 1–7 vs 10–20 cells).
+  - The model merges sectors too fast, so takeover comes early (Δt 4: 10.8 vs 14.4 and
+    14.8 vs 19.3 steps).
+- **Untreated calibration:** 6 colonies, 32 restarts each, from step 30.
+  - Accurate for clearly resistant-favoured colonies (p_S/p_R − 1 ≤ −0.13).
+  - Overshoots resistant expansion in near-neutral ones: 0.91–1.00 vs 0.67–0.88 at step 160.
+    The baseline matches the fraction there.
+  - Per-sector survival is similar for model and baseline.
+- **Rollout settings:**
+  - Δt = 4 steps works best.
+  - Projecting rings onto sector structure biases sectors to widen, so it is off by default.
+
+**Next:**
+- Train at 2,048 bins on a GPU.
+- Give the model a longer history or an estimated fitness.
+- Generate more near-neutral colonies.
+- Add streaksim and the yeast movies.
+
 ## Lattice simulation (main simulator)
 
 `refm.sim.lattice` ports `src/simulation/Simulation.py` and its numba growth kernel from
