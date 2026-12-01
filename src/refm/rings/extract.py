@@ -84,57 +84,62 @@ def estimate_center(labels: np.ndarray) -> np.ndarray:
 
 # ----------------------------------------------------------------- core kernel
 @nb.njit(cache=True)
-def _scan_rays(labels, cy, cx, angles, dr, r_scan, band, min_gap):
+def _sample(labels, cy, cx, c, s, r, h, w):
+    y = int(math.floor(cy + r * s + 0.5))
+    x = int(math.floor(cx + r * c + 0.5))
+    if 0 <= y < h and 0 <= x < w:
+        return labels[y, x]
+    return 0
+
+
+@nb.njit(cache=True)
+def _scan_rays(labels, cy, cx, angles, dr, r_scan, band, min_gap, fold_depth):
     n_rays = angles.shape[0]
     h, w = labels.shape
-    n_steps = int(r_scan / dr) + 1
+    i_top = int(r_scan / dr)
     r_front = np.zeros(n_rays)
     n_occ = np.zeros(n_rays, dtype=np.int64)
     n_res = np.zeros(n_rays, dtype=np.int64)
     n_gaps = np.zeros(n_rays, dtype=np.int64)
     min_gap_steps = max(1, int(math.ceil(min_gap / dr)))
+    fold_steps = -1 if fold_depth < 0 else int(math.ceil(fold_depth / dr))
     for k in range(n_rays):
         c = math.cos(angles[k])
         s = math.sin(angles[k])
-        # pass 1: outermost occupied sample and gap count
+        # pass 1: outermost occupied sample, searching inwards from r_scan
         last_occ = -1
-        seen_occ = False
-        run_empty = 0
-        gaps = 0
-        for i in range(n_steps):
-            r = i * dr
-            y = int(math.floor(cy + r * s + 0.5))
-            x = int(math.floor(cx + r * c + 0.5))
-            occ = False
-            if 0 <= y < h and 0 <= x < w:
-                occ = labels[y, x] != 0
-            if occ:
-                if seen_occ and run_empty >= min_gap_steps:
-                    gaps += 1
-                seen_occ = True
-                run_empty = 0
+        for i in range(i_top, -1, -1):
+            if _sample(labels, cy, cx, c, s, i * dr, h, w) != 0:
                 last_occ = i
-            else:
-                run_empty += 1
+                break
         if last_occ < 0:
             r_front[k] = np.nan
             continue
         r_front[k] = (last_occ + 0.5) * dr  # midway to the first empty sample
+        # pass 2: gaps between occupied stretches (fold-over), up to fold_depth behind the front
+        i_lo = 0 if fold_steps < 0 else max(0, last_occ - fold_steps)
+        seen_occ = False
+        run_empty = 0
+        gaps = 0
+        for i in range(i_lo, last_occ + 1):
+            if _sample(labels, cy, cx, c, s, i * dr, h, w) != 0:
+                if seen_occ and run_empty >= min_gap_steps:
+                    gaps += 1
+                seen_occ = True
+                run_empty = 0
+            else:
+                run_empty += 1
         n_gaps[k] = gaps
-        # pass 2: composition of the band behind the front
+        # pass 3: composition of the band behind the front
         i0 = max(0, int(math.ceil((last_occ * dr - band) / dr)))
         occ_count = 0
         res_count = 0
         for i in range(i0, last_occ + 1):
-            r = i * dr
-            y = int(math.floor(cy + r * s + 0.5))
-            x = int(math.floor(cx + r * c + 0.5))
-            if 0 <= y < h and 0 <= x < w:
-                lab = labels[y, x]
-                if lab != 0:
-                    occ_count += 1
-                    if lab == 2:
-                        res_count += 1
+            lab = _sample(labels, cy, cx, c, s, i * dr, h, w)
+            if lab != 0:
+                occ_count += 1
+                if lab == 2:
+                    res_count += 1
         n_occ[k] = occ_count
         n_res[k] = res_count
     return r_front, n_occ, n_res, n_gaps
@@ -163,6 +168,7 @@ def extract_ring(
     min_gap: float = 2.0,
     supersample: int | None = None,
     dr: float = 0.25,
+    fold_depth: float | None = None,
 ) -> RingFrame:
     """Extract one ring from a label image.
 
@@ -179,6 +185,9 @@ def extract_ring(
     supersample : rays per bin; default chooses <= 0.5 px ray spacing at the
         farthest image corner.
     dr : radial sampling step in pixels.
+    fold_depth : look for fold-over gaps only this far (cell widths) behind the
+        front; None searches the whole ray. Limiting it makes large images much
+        faster, since the colony interior is skipped.
     """
     labels = np.ascontiguousarray(labels, dtype=np.int8)
     if labels.ndim != 2:
@@ -186,16 +195,17 @@ def extract_ring(
     cy, cx = float(center[0]), float(center[1])
     h, w = labels.shape
     r_scan = math.hypot(max(cy, h - 1 - cy), max(cx, w - 1 - cx)) + 1.0
+    rows, cols = np.nonzero(labels)
+    if rows.size:
+        # no occupied sample lies beyond the farthest occupied pixel (+ rounding)
+        r_far = float(np.sqrt((rows - cy) ** 2 + (cols - cx) ** 2).max()) + 1.5
+        r_scan = min(r_scan, r_far)
     if supersample is None:
-        occupied = np.nonzero(labels)
-        if occupied[0].size:
-            r_far = np.sqrt((occupied[0] - cy) ** 2 + (occupied[1] - cx) ** 2).max() + 1.0
-        else:
-            r_far = r_scan
-        supersample = default_supersample(n_bins, r_far)
+        supersample = default_supersample(n_bins, r_scan)
     angles = ray_angles(n_bins, supersample)
     r_front, n_occ, n_res, n_gaps = _scan_rays(
-        labels, cy, cx, angles, dr, r_scan, band_depth * cell_width_px, min_gap * cell_width_px
+        labels, cy, cx, angles, dr, r_scan, band_depth * cell_width_px, min_gap * cell_width_px,
+        -1.0 if fold_depth is None else fold_depth * cell_width_px,
     )
     r_front = r_front.reshape(n_bins, supersample)
     n_occ = n_occ.reshape(n_bins, supersample).sum(axis=1)

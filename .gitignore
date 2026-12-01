@@ -9,3 +9,4 @@ dist/
 /data/
 /outputs/
 *.h5
+*.log
