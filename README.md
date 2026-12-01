@@ -5,7 +5,9 @@ biofilms (drug-sensitive majority, resistant minority), before and after treatme
 See [`vision.md`](vision.md) for the scientific goals and roadmap.
 
 **Status:** Phases 0 and 1 are done: project setup, a shared ring data format, the
-ring extractor, and a minimal Eden simulator with a treatment switch. No ML code yet.
+ring extractor, a minimal Eden simulator, and an adapter for the lab's simulations
+and yeast data from [KayserLab/spatial_prediction](https://github.com/KayserLab/spatial_prediction).
+No ML code yet.
 
 ## Install
 
@@ -22,10 +24,15 @@ src/refm/
   data/format.py   RingTrajectory + HDF5 save/load (shared by sims and real data)
   rings/extract.py label image -> ring (front radius, resistant fraction, fold-over)
   sim/eden.py      minimal two-population Eden model (numba)
+  data/spatial_prediction.py  reader for the spatial_prediction HDF5 format
   sim/pipeline.py  simulate -> extract -> RingTrajectory, parallel dataset generation
+  viz.py           overview figure for one trajectory
 scripts/
-  generate_eden_rings.py   build an HDF5 ring dataset
-  plot_eden_example.py     visual check of one treated colony
+  generate_eden_rings.py          build an HDF5 ring dataset from the minimal Eden model
+  plot_eden_example.py            visual check of one treated Eden colony
+  convert_spatial_prediction.py   spatial_prediction HDF5 (sim or yeast) -> ring dataset
+  run_spatial_prediction.py       run the lab simulation, rings from its full-resolution grid
+  plot_spatial_prediction.py      visual check of one spatial_prediction colony
 tests/
 ```
 
@@ -77,6 +84,41 @@ All data, from any source, ends up as `RingTrajectory` objects saved with `save_
   `labels_from_masks(sensitive_mask, resistant_mask)`, then call `extract_movie` with
   `cell_width_px` set to the pixels per cell width.
 - **Simulators that already output rings** can build `RingTrajectory` directly.
+
+## Data from spatial_prediction
+
+The lab project [KayserLab/spatial_prediction](https://github.com/KayserLab/spatial_prediction)
+stores three kinds of data in one HDF5 layout: its lattice simulation
+(`src/simulation/Simulation.py`, parameters in `config/simulation.yaml`), the
+`streaksim` boundary random-walk export, and real yeast movies
+(`TransformYeastData.py`). Each colony holds one-hot 256-px frames at irregular save
+steps plus the treatment flag of every simulation step.
+
+```bash
+python scripts/convert_spatial_prediction.py --in colony.hdf5 --out data/colony_rings.h5
+```
+
+- **Units:** the simulation runs on a grid 16 times finer than the stored images, so
+  one pixel is 16 cells (`--cells-per-px`). Set it from the microscope calibration for
+  yeast data. Band depth and fold gap are given in pixels (3 and 2).
+- **Treatment:** `treatment_on[k] = treatment_plan[save_steps[k]]`, the treatment applied
+  from frame `k` on. The full per-step plan is in `meta["treatment_plan"]`.
+- **Radius offset:** the frames lose about 2 px of rim to the erosion that follows
+  down-scaling, so radii are about 40 cells smaller than on the full grid.
+
+To keep sectors narrower than one image pixel, run the simulation through
+`scripts/run_spatial_prediction.py`. It uses the simulation code unchanged from a
+checkout (`--repo`, or `SPATIAL_PREDICTION_ROOT`) and reads the full-resolution lattice
+at every save step:
+
+```bash
+python scripts/run_spatial_prediction.py --repo ../spatial_prediction --n 8 --workers 4 --treatment full --delay 75 --set neutral_growth=true --out-rings data/sp_fullres_rings.h5 --out-hdf5 data/sp_frames.hdf5
+```
+
+One full-size colony (161 steps on 4096²) takes about 50 s on one core. The script
+needs no torch: if it is missing, it installs a stand-in for the torch imports in
+`src/Helper.py`, which the simulation never calls. It also casts int64 images for
+Pillow >= 11. The checkout itself is not modified.
 
 ## Eden model (placeholder)
 

@@ -29,7 +29,8 @@ def disk(size, radius, label=SENSITIVE):
 def test_uniform_disk():
     center, img = disk(301, 100)
     ring = extract_ring(img, center, 256)
-    np.testing.assert_allclose(ring.radius, 100.5, atol=1.0)
+    np.testing.assert_allclose(ring.radius, 100.0, atol=0.6)
+    assert abs(ring.radius.mean() - 100.0) < 0.05
     assert np.all(ring.fraction == 0)
     assert np.all(ring.n_crossings == 1)
 
@@ -69,13 +70,13 @@ def test_radius_profile():
     img = np.where(r <= profile(theta), SENSITIVE, EMPTY).astype(np.int8)
     ring = extract_ring(img, center, N)
     th = 2 * np.pi * (np.arange(N) + 0.5) / N
-    np.testing.assert_allclose(ring.radius, profile(th) + 0.5, atol=1.0)
+    np.testing.assert_allclose(ring.radius, profile(th), atol=0.75)
 
 
 def test_cell_width_scaling():
     center, img = disk(301, 100)
     ring = extract_ring(img, center, 128, cell_width_px=4.0)
-    np.testing.assert_allclose(ring.radius, 100.5 / 4, atol=0.25)
+    np.testing.assert_allclose(ring.radius, 100.0 / 4, atol=0.15)
 
 
 def _random_colony(size=201, seed=0):
@@ -119,7 +120,7 @@ def test_fold_over_detected():
     th = 2 * np.pi * (np.arange(N) + 0.5) / N
     under = (th > 0.3) & (th < 0.55)
     assert np.all(ring.n_crossings[under] == 2)
-    np.testing.assert_allclose(ring.radius[under], 125.5, atol=1.0)
+    np.testing.assert_allclose(ring.radius[under], 125.0, atol=0.75)
     far = (th > 1.0) & (th < 6.0)
     assert np.all(ring.n_crossings[far] == 1)
 

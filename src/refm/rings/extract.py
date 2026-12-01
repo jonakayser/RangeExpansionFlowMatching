@@ -10,7 +10,7 @@ For each angular bin we cast ``supersample`` rays from a fixed colony centre and
 march outwards in steps of ``dr`` pixels, looking up labels by nearest-neighbour
 sampling (labels are categorical, so no interpolation). Along each ray:
 
-* the **front radius** is the outermost occupied sample,
+* the **front radius** is the outermost occupied sample (plus half a step),
 * the **resistant fraction** counts resistant vs. occupied samples within
   ``band_depth`` of the front,
 * **gaps** of at least ``min_gap`` empty length between occupied stretches mean
@@ -119,7 +119,7 @@ def _scan_rays(labels, cy, cx, angles, dr, r_scan, band, min_gap):
         if last_occ < 0:
             r_front[k] = np.nan
             continue
-        r_front[k] = last_occ * dr
+        r_front[k] = (last_occ + 0.5) * dr  # midway to the first empty sample
         n_gaps[k] = gaps
         # pass 2: composition of the band behind the front
         i0 = max(0, int(math.ceil((last_occ * dr - band) / dr)))

@@ -11,7 +11,7 @@ def test_simulate_eden_rings():
     np.testing.assert_array_equal(tr.treatment_on, [False, False, True, True])
     assert np.all(np.diff(tr.radius.mean(axis=1)) >= 0)
     assert tr.meta["source"] == "eden" and tr.meta["params"]["t_treatment"] == 20.0
-    np.testing.assert_allclose(tr.radius[0], 10.5, atol=1.0)
+    np.testing.assert_allclose(tr.radius[0], 10.0, atol=0.75)
 
 
 def test_truncates_at_r_max():
