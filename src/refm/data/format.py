@@ -125,6 +125,31 @@ class RingTrajectory:
         if f.size and (f.min() < 0 or f.max() > 1):
             raise ValueError("fraction must lie in [0, 1]")
 
+    def pool(self, n_bins: int) -> "RingTrajectory":
+        """Coarsen to ``n_bins`` (a divisor of the current count) by averaging neighbouring bins.
+
+        The resistant fraction is averaged, so sectors narrower than a coarse bin
+        survive as fractional values; radius is averaged, crossings take the max.
+        """
+        if self.n_bins % n_bins:
+            raise ValueError(f"{n_bins} does not divide {self.n_bins}")
+        k = self.n_bins // n_bins
+        if k == 1:
+            return self
+        T = self.n_frames
+        with np.errstate(invalid="ignore"):
+            import warnings
+
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore", RuntimeWarning)
+                frac = np.nanmean(self.fraction.reshape(T, n_bins, k), axis=2)
+                rad = np.nanmean(self.radius.reshape(T, n_bins, k), axis=2)
+        return RingTrajectory(
+            fraction=frac, radius=rad, n_crossings=self.n_crossings.reshape(T, n_bins, k).max(axis=2),
+            time=self.time.copy(), treatment_on=self.treatment_on.copy(), center=self.center.copy(),
+            meta=dict(self.meta, pooled_from=self.n_bins),
+        )
+
     def slice_frames(self, start: int = 0, stop: int | None = None) -> "RingTrajectory":
         s = slice(start, stop)
         return RingTrajectory(
