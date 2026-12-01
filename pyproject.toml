@@ -1,0 +1,25 @@
+[build-system]
+requires = ["hatchling"]
+build-backend = "hatchling.build"
+
+[project]
+name = "refm"
+version = "0.1.0"
+description = "Flow matching for stochastic biofilm range-expansion front dynamics"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.24",
+    "numba>=0.59",
+    "h5py>=3.8",
+]
+
+[project.optional-dependencies]
+viz = ["matplotlib>=3.7"]
+dev = ["pytest>=7", "matplotlib>=3.7"]
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/refm"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
