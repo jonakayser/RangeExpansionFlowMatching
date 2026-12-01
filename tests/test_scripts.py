@@ -31,3 +31,4 @@ def test_pipeline_scripts(tmp_path):
     out = json.loads(review.read_text())  # strict JSON (no NaN)
     assert out["dataset"]["n"] == 4 and len(out["viewer"]) == 2
     assert out["training"]["history"]["step"]
+    assert "calibrations" in out

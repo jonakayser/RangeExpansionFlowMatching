@@ -115,8 +115,11 @@ def main() -> None:
     if log.exists():
         out["training"]["log_head"] = log.read_text().splitlines()[:2]
 
-    cal_dir = model / "calibration"
-    if (cal_dir / "calibration.json").exists():
+    out["calibrations"] = {}
+    for name, label in (("calibration", "treated"), ("calibration_untreated", "untreated")):
+        cal_dir = model / name
+        if not (cal_dir / "calibration.json").exists():
+            continue
         cal = json.loads((cal_dir / "calibration.json").read_text())
         for key, res in cal.items():
             ens = {}
@@ -126,7 +129,9 @@ def main() -> None:
                     members, _ = load_rings(f)
                     ens[kind] = [kymo(m, args.n_bins) for m in members[:3]]
             res["members"] = ens
-        out["calibration"] = cal
+        out["calibrations"][label] = cal
+        if (cal_dir / "ablation.json").exists():
+            out.setdefault("ablation", json.loads((cal_dir / "ablation.json").read_text()))
     Path(args.out).write_text(json.dumps(clean(out), separators=(",", ":"), allow_nan=False))
     print(f"wrote {args.out} ({Path(args.out).stat().st_size / 1e6:.2f} MB)")
 
