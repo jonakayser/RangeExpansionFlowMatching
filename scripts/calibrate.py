@@ -116,6 +116,8 @@ def main() -> None:
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--n-bins-sim", type=int, default=2048)
     ap.add_argument("--fold-depth", type=float, default=64.0)
+    ap.add_argument("--project", type=float, default=None, help="sector projection threshold (default: off)")
+    ap.add_argument("--reuse-sims", action="store_true", help="reuse saved simulator ensembles in --out")
     args = ap.parse_args()
 
     import torch
@@ -149,24 +151,32 @@ def main() -> None:
         params, seed = tr.meta["params"], int(tr.meta["seed"])
         plan = _plan(tr.meta["treatment_plan"], args.start, args.treat_from, int(params["num_steps"]))
         base = (params, seed, args.start, plan, args.t_end, args.dt, args.n_bins_sim, args.fold_depth)
+        sim_file = out / f"colony{ci}_sim.h5"
         with ProcessPoolExecutor(args.workers, mp_context=ctx) as ex:
             start_rings = ex.submit(_simulate, base + (None,)).result()
-            reps = list(ex.map(_simulate, [base + (10_000 + m,) for m in range(args.members)]))
+            if args.reuse_sims and sim_file.exists():
+                reps = load_rings(sim_file)[0]
+            else:
+                reps = list(ex.map(_simulate, [base + (10_000 + m,) for m in range(args.members)]))
+                save_rings(sim_file, reps, time_unit="step")
         sim = [r.pool(cfg.n_bins) for r in reps]
-        save_rings(out / f"colony{ci}_sim.h5", reps, time_unit="step")
         prev, cur = (RingTrajectory(fraction=np.stack([r.fraction]), radius=np.stack([r.radius]), time=[0.0],
                                     treatment_on=[False]).pool(cfg.n_bins) for r in start_rings)
         g0 = (cur.radius[0] - prev.radius[0]) / 2.0
         ens = rollout_ensemble(model, cur.fraction[0], cur.radius[0], g0, float(args.start), np.asarray(plan, float),
-                               float(args.t_end), args.dt, args.members, n_steps=args.euler_steps, seed=ci)
+                               float(args.t_end), args.dt, args.members, n_steps=args.euler_steps, seed=ci,
+                               project=args.project)
         save_rings(out / f"colony{ci}_model.h5", ens, time_unit="step")
         base_ens = rollout_boundary_walk(walk, cur.fraction[0], cur.radius[0], g0, float(args.start),
                                          np.asarray(plan, float), float(args.t_end), args.dt, args.members, seed=ci)
         save_rings(out / f"colony{ci}_baseline.h5", base_ens, time_unit="step")
         res = compare(sim, ens)
         res["baseline"] = compare(sim, base_ens)
-        res["colony"] = {"seed": seed, "attrs": tr.meta["attrs"], "start": args.start, "treat_from": args.treat_from}
+        res["colony"] = {"seed": seed, "attrs": tr.meta["attrs"], "start": args.start, "treat_from": args.treat_from,
+                         "g0": np.round(g0, 3).tolist()}
         res["baseline_params"] = walk.to_dict()
+        res["settings"] = {"dt": args.dt, "euler_steps": args.euler_steps, "project": args.project,
+                           "members": args.members}
         results[f"colony{ci}"] = res
         r = res["resistant_fraction"]
         b = res["baseline"]

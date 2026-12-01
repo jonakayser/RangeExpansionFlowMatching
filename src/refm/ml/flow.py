@@ -165,14 +165,16 @@ def sample(model, cond, glob, n_steps=20, gen=None) -> torch.Tensor:
 @torch.no_grad()
 def rollout_ensemble(model, f0: np.ndarray, r0: np.ndarray, g0: np.ndarray, t0: float, plan: np.ndarray,
                      t_end: float, dt: int, members: int, *, enc: Encoding | None = None, n_steps: int = 20,
-                     seed: int = 0, snap: float = 0.02, project: float | None = 0.25) -> list[RingTrajectory]:
+                     seed: int = 0, snap: float = 0.02, project: float | None = None) -> list[RingTrajectory]:
     """Sample ``members`` futures of one ring from time ``t0`` to ``t_end`` in steps of ``dt``.
 
     ``f0, r0`` are the ring at ``t0`` (N bins, the model's resolution) and ``g0`` the
     growth per step over the preceding interval. ``plan`` is the per-step treatment plan.
     ``project``: after every step, project the resistant fraction onto sector structure
     (:func:`refm.rings.project.project_sectors` with this isolated-bin threshold); None
-    keeps the raw model output.
+    (default) keeps the raw model output. Projection removes fractional noise from a
+    poorly trained model but biases sectors to widen (edge bins above 0.5 round up),
+    which made post-treatment takeover too fast with the trained model.
     """
     enc = enc or Encoding()
     gen = torch.Generator().manual_seed(seed)
