@@ -14,6 +14,7 @@ import torch
 
 from ..data.format import RingTrajectory
 from .data import Encoding, PairDataset, interval_treatment
+from ..rings.project import project_sectors
 from .model import RingUNet
 
 
@@ -164,11 +165,14 @@ def sample(model, cond, glob, n_steps=20, gen=None) -> torch.Tensor:
 @torch.no_grad()
 def rollout_ensemble(model, f0: np.ndarray, r0: np.ndarray, g0: np.ndarray, t0: float, plan: np.ndarray,
                      t_end: float, dt: int, members: int, *, enc: Encoding | None = None, n_steps: int = 20,
-                     seed: int = 0, snap: float = 0.02) -> list[RingTrajectory]:
+                     seed: int = 0, snap: float = 0.02, project: float | None = 0.25) -> list[RingTrajectory]:
     """Sample ``members`` futures of one ring from time ``t0`` to ``t_end`` in steps of ``dt``.
 
     ``f0, r0`` are the ring at ``t0`` (N bins, the model's resolution) and ``g0`` the
     growth per step over the preceding interval. ``plan`` is the per-step treatment plan.
+    ``project``: after every step, project the resistant fraction onto sector structure
+    (:func:`refm.rings.project.project_sectors` with this isolated-bin threshold); None
+    keeps the raw model output.
     """
     enc = enc or Encoding()
     gen = torch.Generator().manual_seed(seed)
@@ -185,6 +189,8 @@ def rollout_ensemble(model, f0: np.ndarray, r0: np.ndarray, g0: np.ndarray, t0: 
                                           for m in range(M)]))
         x = sample(model, cond, glob, n_steps, gen).numpy()
         f, r_new, g = enc.decode_target(x, r, dt, snap)
+        if project is not None:
+            f = project_sectors(f, isolated=project)
         r = r_new.astype(np.float32)
         f = f.astype(np.float32)
         t += dt
@@ -197,7 +203,7 @@ def rollout_ensemble(model, f0: np.ndarray, r0: np.ndarray, g0: np.ndarray, t0: 
     for m in range(M):
         out.append(RingTrajectory(fraction=F_[m], radius=R_[m], time=np.asarray(times), treatment_on=np.asarray(treat),
                                   meta={"source": "flow_model", "member": m, "treatment_plan": plan.tolist(),
-                                        "dt": dt, "n_steps": n_steps}))
+                                        "dt": dt, "n_steps": n_steps, "project": project}))
     return out
 
 
