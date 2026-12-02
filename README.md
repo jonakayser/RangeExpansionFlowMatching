@@ -1,0 +1,245 @@
+# RangeExpansionFlowMatching
+
+Flow-matching models for the stochastic front dynamics of growing two-population
+biofilms (drug-sensitive majority, resistant minority), before and after treatment.
+See [`vision.md`](vision.md) for the scientific goals and roadmap.
+
+**Status:** a CPU prototype of the full loop runs:
+- **Simulator:** the lab's lattice simulation from
+  [KayserLab/spatial_prediction](https://github.com/KayserLab/spatial_prediction), ported
+  into `refm.sim.lattice`. It is identical draw for draw to the original.
+- **Data:** ring datasets from that simulator, plus readers for its own HDF5 files (simulated
+  or yeast).
+- **Phase 2:** statistics and a boundary random-walk baseline.
+- **Phase 3:** a conditional flow-matching model.
+- **Phase 4:** calibration against repeated simulations from the same state.
+
+Real training needs a GPU: the CPU settings here use 256 bins and a small network.
+
+## Install
+
+```bash
+pip install -e ".[dev]"
+python -m pytest
+```
+
+The model code needs PyTorch (`pip install torch`). The lattice simulator needs Pillow, SciPy
+and PyYAML, which are installed with the package.
+
+A GPU makes training at full resolution practical. See [`docs/gpu_windows.md`](docs/gpu_windows.md)
+for running on a Windows machine with an NVIDIA GPU: set-up, the suggested next dataset, the
+training command and calibration.
+
+## Main workflow
+
+1. **Generate data.** Simulate 160 colonies with the lab simulation's parameter ranges.
+   Each colony gets rings from the full-resolution grid every 2 steps, plus
+   spatial_prediction-format frames. It takes about 12 s per colony on 4 cores. The run is
+   resumable.
+
+   ```bash
+   python scripts/generate_lattice_dataset.py --out data/lattice_v1 --n 160 --workers 3
+   ```
+
+2. **Train.** CPU-sized settings:
+
+   ```bash
+   python scripts/train_flow.py --data data/lattice_v1 --out runs/flow_v1 --n-bins 256 --width 32 --mults 1 2 4 4 --steps 4000 --cond-noise 0.02
+   ```
+
+3. **Calibrate.** Compare the model and the baseline against repeated simulations from
+   the same state:
+
+   ```bash
+   python scripts/calibrate.py --data data/lattice_v1 --model runs/flow_v1 --colonies 6 --members 32
+   ```
+
+4. **Export** a JSON file for the review page:
+
+   ```bash
+   python scripts/export_review.py --data data/lattice_v1 --model runs/flow_v1 --out review.json
+   ```
+
+## Layout
+
+```
+src/refm/
+  labels.py        label codes: 0 empty, 1 sensitive, 2 resistant
+  data/format.py   RingTrajectory + HDF5 save/load (shared by sims and real data)
+  rings/extract.py label image -> ring (front radius, resistant fraction, fold-over)
+  sim/eden.py      minimal two-population Eden model (numba)
+  data/spatial_prediction.py  reader for the spatial_prediction HDF5 format
+  sim/pipeline.py  simulate -> extract -> RingTrajectory, parallel dataset generation
+  sim/lattice.py   port of the lab lattice simulation (main simulator), restarts, export
+  stats.py         sectors, lineages, roughness, takeover time, ensemble metrics
+  baselines.py     boundary random-walk baseline (fitted alpha, D)
+  ml/data.py       training pairs and encoding (state, growth, treatment conditioning)
+  ml/model.py      circular 1D U-Net with FiLM conditioning
+  ml/flow.py       flow-matching training, Euler sampler, ensemble rollouts
+  viz.py           overview figure for one trajectory
+scripts/
+  generate_eden_rings.py          build an HDF5 ring dataset from the minimal Eden model
+  plot_eden_example.py            visual check of one treated Eden colony
+  convert_spatial_prediction.py   spatial_prediction HDF5 (sim or yeast) -> ring dataset
+  run_spatial_prediction.py       run the lab simulation, rings from its full-resolution grid
+  plot_spatial_prediction.py      visual check of one spatial_prediction colony
+  generate_lattice_dataset.py     dataset from the lattice simulation (rings + lab format)
+  train_flow.py                   train the flow model
+  calibrate.py                    model and baseline vs repeated simulations
+  export_review.py                results JSON for the review page
+tests/
+```
+
+## Quick start
+
+```bash
+python scripts/plot_eden_example.py --out outputs/eden_example.png
+```
+
+```bash
+python scripts/generate_eden_rings.py --out data/eden_small.h5 --n-traj 16 --r-max 300 --t-end 200 --dt-frame 4 --p-resistant 0.05 0.15 --cost 0 0.05 --t-treatment 80 140 --workers 4
+```
+
+```python
+from refm.data import load_rings
+trajs, attrs = load_rings("data/eden_small.h5")
+trajs[0].ring                  # (T, 2, N): channel 0 resistant fraction, 1 radius
+trajs[0].time_since_treatment  # (T,), NaN before treatment
+trajs[0].fold_fraction         # (T,), share of bins where r(theta) is not single-valued
+```
+
+## Conventions
+
+- **Lengths** are in cell widths. The extractor converts with `cell_width_px`.
+- **Angles:** bin `k` covers `[2πk/N, 2π(k+1)/N)`, measured from the image +x
+  (column) axis towards +y (row). Displayed with rows pointing down, that is clockwise.
+- **Number of bins:** `n_bins_for_radius(r_max)` gives about one cell per bin at the
+  largest radius, rounded up to a multiple of 64.
+- **Colony centre:** estimated once, from the first frame, and kept fixed for the whole
+  movie (`estimate_center`). Re-centring every frame would add fake radius changes.
+- **Resistant fraction:** the share of resistant area among occupied area, within
+  `band_depth` cell widths (default 3) behind the front. It is averaged over several
+  rays per bin, so a sector narrower than a bin still shows up as a fraction.
+- **Fold-over:** `n_crossings > 1` means a ray hits the front more than once. Empty
+  gaps shorter than `min_gap` (default 2 cell widths) count as roughness, not folds.
+  The front radius is always the *outermost* occupied point.
+- **Treatment:** stored as a per-frame on/off flag. Simulations also store the exact
+  switch-on time in `meta["t_treatment"]`.
+
+## Plugging in other simulators and real data
+
+All data, from any source, ends up as `RingTrajectory` objects saved with `save_rings`.
+
+- **Simulators that write images:** convert each frame to a label image (0/1/2), then
+  call `refm.rings.extract_movie(frames, times, treatment_on, n_bins, ...)`. This is
+  the preferred route, because simulated and real data then go through the same
+  extraction code.
+- **Real movies:** turn the two segmentation channels into a label image with
+  `labels_from_masks(sensitive_mask, resistant_mask)`, then call `extract_movie` with
+  `cell_width_px` set to the pixels per cell width.
+- **Simulators that already output rings** can build `RingTrajectory` directly.
+
+## Data from spatial_prediction
+
+The lab project [KayserLab/spatial_prediction](https://github.com/KayserLab/spatial_prediction)
+stores three kinds of data in one HDF5 layout: its lattice simulation
+(`src/simulation/Simulation.py`, parameters in `config/simulation.yaml`), the
+`streaksim` boundary random-walk export, and real yeast movies
+(`TransformYeastData.py`). Each colony holds one-hot 256-px frames at irregular save
+steps plus the treatment flag of every simulation step.
+
+```bash
+python scripts/convert_spatial_prediction.py --in colony.hdf5 --out data/colony_rings.h5
+```
+
+- **Units:** the simulation runs on a grid 16 times finer than the stored images, so
+  one pixel is 16 cells (`--cells-per-px`). Set it from the microscope calibration for
+  yeast data. Band depth and fold gap are given in pixels (3 and 2).
+- **Treatment:** `treatment_on[k] = treatment_plan[save_steps[k]]`, the treatment applied
+  from frame `k` on. The full per-step plan is in `meta["treatment_plan"]`.
+- **Radius offset:** the frames lose about 2 px of rim to the erosion that follows
+  down-scaling, so radii are about 40 cells smaller than on the full grid.
+
+To keep sectors narrower than one image pixel, run the simulation through
+`scripts/run_spatial_prediction.py`. It uses the simulation code unchanged from a
+checkout (`--repo`, or `SPATIAL_PREDICTION_ROOT`) and reads the full-resolution lattice
+at every save step:
+
+```bash
+python scripts/run_spatial_prediction.py --repo ../spatial_prediction --n 8 --workers 4 --treatment full --delay 75 --set neutral_growth=true --out-rings data/sp_fullres_rings.h5 --out-hdf5 data/sp_frames.hdf5
+```
+
+One full-size colony (161 steps on 4096²) takes about 50 s on one core. The script
+needs no torch: if it is missing, it installs a stand-in for the torch imports in
+`src/Helper.py`, which the simulation never calls. It also casts int64 images for
+Pillow >= 11. The checkout itself is not modified.
+
+## First results (CPU prototype, `runs/flow_v1`)
+
+- **Data:** 160 colonies with the parameter ranges of `config/simulation.yaml`. 89 % of them
+  end with a front that is fully resistant or fully sensitive, decided mainly by
+  p_S/p_R − 1 (range −0.3 to +0.3). Only 18 are near-neutral.
+- **Training:** 4,000 steps, 16 min on 4 CPU threads. Validation loss 0.019.
+- **Treated calibration:** 3 colonies, 32 simulator restarts each, full treatment from step 80.
+  - Model and baseline both predict the final takeover.
+  - The model reproduces front roughness much better (W1 1–7 vs 10–20 cells).
+  - The model merges sectors too fast, so takeover comes early (Δt 4: 10.8 vs 14.4 and
+    14.8 vs 19.3 steps).
+- **Untreated calibration:** 6 colonies, 32 restarts each, from step 30.
+  - Accurate for clearly resistant-favoured colonies (p_S/p_R − 1 ≤ −0.13).
+  - Overshoots resistant expansion in near-neutral ones: 0.91–1.00 vs 0.67–0.88 at step 160.
+    The baseline matches the fraction there.
+  - Per-sector survival is similar for model and baseline.
+- **Rollout settings:**
+  - Δt = 4 steps works best.
+  - Projecting rings onto sector structure biases sectors to widen, so it is off by default.
+
+**Next:**
+- Train at 2,048 bins on a GPU.
+- Give the model a longer history or an estimated fitness.
+- Generate more near-neutral colonies.
+- Add streaksim and the yeast movies.
+
+## Lattice simulation (main simulator)
+
+`refm.sim.lattice` ports `src/simulation/Simulation.py` and its numba growth kernel from
+spatial_prediction (commit 00274aa). For the same seed it reproduces the original's frames,
+counts, treatment plans, final lattice and random-generator state.
+`tests/test_lattice_equivalence.py` checks 7 configurations against a checkout. It adds:
+
+- `LatticeColony.restart(seed)`, for independent replicates from the same state
+  (calibration),
+- rings from the 4096² lattice at any step,
+- `write_spatial_prediction()`, so the generated data also works with the lab's training
+  code.
+
+The nutrient field is not ported. It is switched off in the original.
+
+**Model conditioning.** The model sees:
+- the current ring: resistant fraction, plus front shape relative to the mean radius,
+- the growth per step over the previous interval, which carries the hidden sensitive and
+  resistant growth rates,
+- Δt,
+- the share of treated steps in the interval,
+- the treatment state, and the time since treatment onset,
+- the mean radius.
+
+It predicts the next resistant fraction and the growth per step. Fitness is not given
+directly, so the same model can run on real data.
+
+## Eden model (placeholder)
+
+A square lattice where each front cell divides into a random empty neighbour, with
+type-specific rates and Gillespie timing. A filled disk of radius `r0` starts
+well-mixed with resistant probability `p_resistant`. From `t_treatment` on, the
+sensitive rate drops to `rate_sensitive_treated` (default 0). About 250k cells take
+under 0.1 s.
+
+Known limitations, which are reasons to replace it with the project's simulators:
+
+- Sector boundaries wander strongly, so very few sectors survive. Out of about 10%
+  resistant cells at the start, typically 0 to 2 sectors remain at radius 250.
+- The square lattice gives a weak 4-fold shape bias in `r(θ)` (about 1% of the radius
+  at R ≈ 300).
+- Only the outermost layer of cells grows. There is no finite growth zone behind the
+  front and no mechanics.

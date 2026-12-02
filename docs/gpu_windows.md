@@ -1,0 +1,138 @@
+# Running the next step on a Windows GPU machine
+
+The scripts run unchanged on Windows. Training, calibration and the rollout ablation take
+`--device auto|cuda|cpu`; the default `auto` uses the GPU when PyTorch sees one. The data
+generation and the simulator restarts run on CPU and use all cores you give them
+(`--workers`).
+
+## 1. Set up once
+
+Install [Git for Windows](https://git-scm.com/download/win) and
+[Miniconda](https://docs.anaconda.com/miniconda/). Then open the **Anaconda Prompt** (or
+PowerShell after `conda init powershell`).
+
+1. Clone the repository and switch to the working branch:
+
+   ```
+   git clone https://github.com/jonakayser/RangeExpansionFlowMatching.git
+   cd RangeExpansionFlowMatching
+   git checkout claude/sleepy-pasteur-lqlx8j
+   ```
+
+2. Create the environment:
+
+   ```
+   conda create -n refm python=3.12 -y
+   conda activate refm
+   ```
+
+3. Check which CUDA version the driver supports:
+
+   ```
+   nvidia-smi
+   ```
+
+4. Install PyTorch for that CUDA version. The selector on <https://pytorch.org/get-started/locally/>
+   gives the exact command. For CUDA 12.6 it is:
+
+   ```
+   pip install torch --index-url https://download.pytorch.org/whl/cu126
+   ```
+
+5. Install the project:
+
+   ```
+   pip install -e ".[dev]"
+   ```
+
+6. Check that PyTorch sees the GPU:
+
+   ```
+   python -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0))"
+   ```
+
+7. Run the tests. Two of them are skipped unless a spatial_prediction checkout sits next to
+   this repository or `SPATIAL_PREDICTION_ROOT` points to one.
+
+   ```
+   python -m pytest
+   ```
+
+## 2. Generate data (CPU)
+
+Use roughly one worker per physical core. The same seeds give the same colonies as in the
+cloud run.
+
+- **The dataset used so far** (160 colonies, about 35 core-minutes per 60 colonies):
+
+  ```
+  python scripts/generate_lattice_dataset.py --out data/lattice_v1 --n 160 --workers 8
+  ```
+
+- **Suggested next dataset.** More colonies, and a narrower fitness range so that
+  near-neutral colonies, whose fates are genuinely random, are no longer a small minority:
+
+  ```
+  python scripts/generate_lattice_dataset.py --out data/lattice_v2 --n 480 --workers 8 --set proliferation_ratio_low=0.85 proliferation_ratio_high=1.15
+  ```
+
+The run is resumable: if it stops, start the same command again and finished colonies are
+skipped.
+
+## 3. Train on the GPU
+
+The rings are stored at 2,048 bins, so the GPU run can use full resolution. Start with a short
+run to measure the speed:
+
+```
+python scripts/train_flow.py --data data/lattice_v2 --out runs/speedtest --n-bins 2048 --width 64 --mults 1 2 2 4 4 --batch-size 64 --steps 200 --log-every 50 --eval-every 200 --device cuda
+```
+
+Then the real run:
+
+```
+python scripts/train_flow.py --data data/lattice_v2 --out runs/flow_v2 --n-bins 2048 --width 64 --mults 1 2 2 4 4 --batch-size 64 --steps 40000 --warmup 1000 --log-every 200 --eval-every 2000 --cond-noise 0.02 --device cuda
+```
+
+The number of `--mults` entries is the number of U-Net levels. The bin count must be divisible
+by 2 for every level after the first (2048 / 16 = 128 bins at the bottleneck here). The best
+model so far (EMA weights) is saved to `runs/flow_v2/model.pt` at every evaluation, so a run
+can be stopped early.
+
+## 4. Calibrate and export
+
+1. Treated scenario: full treatment from step 80.
+
+   ```
+   python scripts/calibrate.py --data data/lattice_v2 --model runs/flow_v2 --colonies 12 --members 64 --workers 8 --device cuda
+   ```
+
+2. Untreated scenario, from step 30:
+
+   ```
+   python scripts/calibrate.py --data data/lattice_v2 --model runs/flow_v2 --colonies 12 --members 64 --workers 8 --start 30 --treat-from 100000 --out runs/flow_v2/calibration_untreated --device cuda
+   ```
+
+3. Results for the review page:
+
+   ```
+   python scripts/export_review.py --data data/lattice_v2 --model runs/flow_v2 --out review_v2.json
+   ```
+
+4. The worked example for the "How the model works" tab:
+
+   ```
+   python scripts/export_model_explainer.py --data data/lattice_v2 --model runs/flow_v2 --out explainer_v2.json
+   ```
+
+The two JSON files are all the review page needs.
+
+## Tips for remote desktop
+
+- **Keep runs alive:** close the remote-desktop window (disconnect) instead of signing out.
+  Processes keep running after a disconnect, but not after a sign-out. Check that the machine
+  will not sleep or restart for updates during a long run.
+- **Keep a log:** in PowerShell, `... 2>&1 | Tee-Object -FilePath runs\flow_v2.log` writes
+  the output to a file and shows it at the same time.
+- **WSL2 also works:** Ubuntu inside WSL2 with the NVIDIA driver installed on Windows runs
+  the Linux commands from the README unchanged.
