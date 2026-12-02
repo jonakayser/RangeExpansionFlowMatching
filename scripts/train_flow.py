@@ -48,7 +48,7 @@ def main() -> None:
     cfg = TrainConfig(**{k: tuple(v) if isinstance(v, list) else v for k, v in args.items()})
     train_set, valid_set = load_split(data)
     Path(out).mkdir(parents=True, exist_ok=True)
-    log_file = open(Path(out) / "train.log", "a")
+    log_file = open(Path(out) / "train.log", "a", encoding="utf-8")
 
     def log(msg):
         print(msg, flush=True)

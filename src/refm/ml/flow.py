@@ -36,20 +36,27 @@ class TrainConfig:
     log_every: int = 100
     eval_every: int = 500
     threads: int = 4
+    device: str = "auto"  # "auto" (CUDA if available), "cuda", "cpu"
 
 
-def sample_flow_time(n: int, mode: str, gen: torch.Generator) -> torch.Tensor:
+def resolve_device(name: str = "auto") -> torch.device:
+    if name == "auto":
+        return torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    return torch.device(name)
+
+
+def sample_flow_time(n: int, mode: str, gen: torch.Generator | None, device=None) -> torch.Tensor:
     if mode == "uniform":
-        return torch.rand(n, generator=gen)
+        return torch.rand(n, generator=gen, device=device)
     if mode == "logit_normal":  # SD3: focus on intermediate noise levels
-        return torch.sigmoid(torch.randn(n, generator=gen))
+        return torch.sigmoid(torch.randn(n, generator=gen, device=device))
     raise ValueError(mode)
 
 
 def cfm_loss(model, cond, x1, glob, t_mode="logit_normal", gen=None):
     """Straight-line flow matching: x_t = (1-t) x0 + t x1, target velocity x1 - x0."""
-    x0 = torch.randn(x1.shape, generator=gen)
-    t = sample_flow_time(x1.shape[0], t_mode, gen)
+    x0 = torch.randn(x1.shape, generator=gen, device=x1.device)
+    t = sample_flow_time(x1.shape[0], t_mode, gen, x1.device)
     xt = (1 - t)[:, None, None] * x0 + t[:, None, None] * x1
     v = model(xt, t, cond, glob)
     return torch.mean((v - (x1 - x0)) ** 2)
@@ -78,6 +85,7 @@ def train(train_trajs: Sequence[RingTrajectory], valid_trajs: Sequence[RingTraje
     """Train a velocity model; writes ``model.pt`` (EMA weights), ``config.json`` and ``history.json``."""
     torch.manual_seed(cfg.seed)
     torch.set_num_threads(cfg.threads)
+    device = resolve_device(cfg.device)
     out = Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
     enc = Encoding()
@@ -85,25 +93,25 @@ def train(train_trajs: Sequence[RingTrajectory], valid_trajs: Sequence[RingTraje
     ds_train = PairDataset(pooled(train_trajs), cfg.strides, enc)
     ds_valid = PairDataset(pooled(valid_trajs), cfg.strides, enc)
     rng = np.random.default_rng(cfg.seed)
-    gen = torch.Generator().manual_seed(cfg.seed)
+    gen = torch.Generator(device=device).manual_seed(cfg.seed)
 
-    model = build_model(cfg)
+    model = build_model(cfg).to(device)
     n_params = sum(p.numel() for p in model.parameters())
-    log(f"model: {n_params / 1e6:.2f}M parameters; {len(ds_train)} train / {len(ds_valid)} valid pairs")
+    log(f"model: {n_params / 1e6:.2f}M parameters; {len(ds_train)} train / {len(ds_valid)} valid pairs; device {device}")
     opt = torch.optim.AdamW(model.parameters(), lr=cfg.lr, weight_decay=cfg.weight_decay)
     sched = torch.optim.lr_scheduler.LambdaLR(
         opt, lambda s: min(1.0, (s + 1) / cfg.warmup) * 0.5 * (1 + math.cos(math.pi * min(1.0, s / cfg.steps))))
     ema = EMA(model, cfg.ema)
 
     valid_idx = np.random.default_rng(1).choice(len(ds_valid), size=min(512, len(ds_valid)), replace=False)
-    vcond, vx1, vglob = (torch.from_numpy(a) for a in ds_valid.batch(valid_idx))
+    vcond, vx1, vglob = (torch.from_numpy(a).to(device) for a in ds_valid.batch(valid_idx))
     history = {"step": [], "loss": [], "valid_step": [], "valid_loss": []}
     t0, running = time.time(), []
     for step in range(1, cfg.steps + 1):
         idx = rng.integers(len(ds_train), size=cfg.batch_size)
-        cond, x1, glob = (torch.from_numpy(a) for a in ds_train.batch(idx, rng))
+        cond, x1, glob = (torch.from_numpy(a).to(device, non_blocking=True) for a in ds_train.batch(idx, rng))
         if cfg.cond_noise > 0:
-            cond = cond + cfg.cond_noise * torch.randn(cond.shape, generator=gen)
+            cond = cond + cfg.cond_noise * torch.randn(cond.shape, generator=gen, device=device)
         loss = cfm_loss(model, cond, x1, glob, cfg.t_sampling, gen)
         opt.zero_grad(set_to_none=True)
         loss.backward()
@@ -122,7 +130,7 @@ def train(train_trajs: Sequence[RingTrajectory], valid_trajs: Sequence[RingTraje
             history["valid_step"].append(step)
             history["valid_loss"].append(vl)
             log(f"  valid loss (EMA weights) {vl:.4f}")
-            torch.save(ema.shadow, out / "model.pt")
+            torch.save({k: v.detach().cpu() for k, v in ema.shadow.items()}, out / "model.pt")
     (out / "config.json").write_text(json.dumps(asdict(cfg), indent=1))
     (out / "history.json").write_text(json.dumps(history))
     return history
@@ -133,19 +141,20 @@ def evaluate_loss(model, ema, cond, x1, glob, t_mode, repeats=4):
     backup = {k: v.clone() for k, v in model.state_dict().items()}
     model.load_state_dict(ema.shadow)
     model.eval()
-    gen = torch.Generator().manual_seed(123)
+    gen = torch.Generator(device=cond.device).manual_seed(123)
     losses = [cfm_loss(model, cond, x1, glob, t_mode, gen).item() for _ in range(repeats)]
     model.load_state_dict(backup)
     model.train()
     return float(np.mean(losses))
 
 
-def load_model(model_dir: str | Path) -> tuple[RingUNet, TrainConfig]:
+def load_model(model_dir: str | Path, device: str = "cpu") -> tuple[RingUNet, TrainConfig]:
     model_dir = Path(model_dir)
     cfg_dict = json.loads((model_dir / "config.json").read_text())
     cfg = TrainConfig(**{k: tuple(v) if isinstance(v, list) else v for k, v in cfg_dict.items()})
     model = build_model(cfg)
-    model.load_state_dict(torch.load(model_dir / "model.pt", weights_only=True))
+    model.load_state_dict(torch.load(model_dir / "model.pt", weights_only=True, map_location="cpu"))
+    model.to(resolve_device(device))
     model.eval()
     return model, cfg
 
@@ -154,10 +163,10 @@ def load_model(model_dir: str | Path) -> tuple[RingUNet, TrainConfig]:
 @torch.no_grad()
 def sample(model, cond, glob, n_steps=20, gen=None) -> torch.Tensor:
     """Integrate dx/dt = v(x, t) from noise (t=0) to data (t=1) with Euler steps."""
-    x = torch.randn((cond.shape[0], 2, cond.shape[-1]), generator=gen)
-    ts = torch.linspace(0, 1, n_steps + 1)
+    x = torch.randn((cond.shape[0], 2, cond.shape[-1]), generator=gen, device=cond.device)
+    ts = torch.linspace(0, 1, n_steps + 1).tolist()
     for i in range(n_steps):
-        t = torch.full((x.shape[0],), float(ts[i]))
+        t = torch.full((x.shape[0],), float(ts[i]), device=x.device)
         x = x + (ts[i + 1] - ts[i]) * model(x, t, cond, glob)
     return x
 
@@ -177,7 +186,8 @@ def rollout_ensemble(model, f0: np.ndarray, r0: np.ndarray, g0: np.ndarray, t0: 
     which made post-treatment takeover too fast with the trained model.
     """
     enc = enc or Encoding()
-    gen = torch.Generator().manual_seed(seed)
+    dev = next(model.parameters()).device
+    gen = torch.Generator(device=dev).manual_seed(seed)
     M, N = members, f0.shape[-1]
     f = np.repeat(np.asarray(f0, np.float32)[None], M, 0)
     r = np.repeat(np.asarray(r0, np.float32)[None], M, 0)
@@ -186,10 +196,10 @@ def rollout_ensemble(model, f0: np.ndarray, r0: np.ndarray, g0: np.ndarray, t0: 
     frames_f, frames_r, times, treat = [f.copy()], [r.copy()], [t], [bool(plan[min(int(t), len(plan) - 1)])]
     while t + dt <= t_end + 1e-9:
         share, now, tau = interval_treatment(plan, int(t), int(dt))
-        cond = torch.from_numpy(enc.encode_state(f, r, g))
+        cond = torch.from_numpy(enc.encode_state(f, r, g)).to(dev)
         glob = torch.from_numpy(np.stack([enc.encode_globals(dt, share, now, tau, float(r[m].mean()))
                                           for m in range(M)]))
-        x = sample(model, cond, glob, n_steps, gen).numpy()
+        x = sample(model, cond, glob.to(dev), n_steps, gen).cpu().numpy()
         f, r_new, g = enc.decode_target(x, r, dt, snap)
         if project is not None:
             f = project_sectors(f, isolated=project)

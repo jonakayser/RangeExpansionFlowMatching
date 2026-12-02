@@ -118,6 +118,7 @@ def main() -> None:
     ap.add_argument("--fold-depth", type=float, default=64.0)
     ap.add_argument("--project", type=float, default=None, help="sector projection threshold (default: off)")
     ap.add_argument("--reuse-sims", action="store_true", help="reuse saved simulator ensembles in --out")
+    ap.add_argument("--device", default="auto", help="auto (CUDA if available), cuda or cpu, for the model")
     args = ap.parse_args()
 
     import torch
@@ -130,7 +131,7 @@ def main() -> None:
     full = data / "rings_full.h5"
     files = [full] if full.exists() else sorted((data / "shards").glob("colony_*.h5"))
     trajs = [t for f in files for t in load_rings(f)[0]]
-    model, cfg = load_model(args.model)
+    model, cfg = load_model(args.model, device=args.device)
     valid = []
     for t in trajs:
         if t.meta.get("split") != "valid":

@@ -26,6 +26,10 @@ python -m pytest
 The model code needs PyTorch (`pip install torch`). The lattice simulator needs Pillow, SciPy
 and PyYAML, which are installed with the package.
 
+A GPU makes training at full resolution practical. See [`docs/gpu_windows.md`](docs/gpu_windows.md)
+for running on a Windows machine with an NVIDIA GPU: set-up, the suggested next dataset, the
+training command and calibration.
+
 ## Main workflow
 
 1. **Generate data.** Simulate 160 colonies with the lab simulation's parameter ranges.

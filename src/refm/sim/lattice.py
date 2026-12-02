@@ -83,7 +83,7 @@ def load_config(path: str | Path, section: str = "simulation", **overrides) -> d
     """Parameters from a spatial_prediction YAML config, on top of :data:`DEFAULT_PARAMS`."""
     import yaml
 
-    with open(path) as f:
+    with open(path, encoding="utf-8") as f:
         cfg = yaml.safe_load(f)[section]
     params = dict(DEFAULT_PARAMS)
     params.update({k: v for k, v in cfg.items() if k in DEFAULT_PARAMS or k == "treatment_delay"})

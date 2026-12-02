@@ -36,11 +36,12 @@ def main() -> None:
     ap.add_argument("--euler-steps", type=int, nargs="+", default=[20])
     ap.add_argument("--members", type=int, default=32)
     ap.add_argument("--threads", type=int, default=4)
+    ap.add_argument("--device", default="auto", help="auto (CUDA if available), cuda or cpu")
     args = ap.parse_args()
     torch.set_num_threads(args.threads)
     cal_dir = Path(args.calibration or Path(args.model) / "calibration")
     cal = json.loads((cal_dir / "calibration.json").read_text())
-    model, cfg = load_model(args.model)
+    model, cfg = load_model(args.model, device=args.device)
     results = []
     for key, res in cal.items():
         sims, _ = load_rings(cal_dir / f"{key}_sim.h5")
