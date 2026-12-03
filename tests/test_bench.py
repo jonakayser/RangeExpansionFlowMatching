@@ -77,3 +77,22 @@ def test_case_input_and_persistence(tiny):
     assert len(out) == 3 and out[0].n_bins == 64
     np.testing.assert_array_equal(out[0].time, [8, 16, 24])
     assert np.all(np.diff(out[0].radius.mean(1)) >= 0)
+
+
+def test_export_for_review_page(tiny, tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    results = tmp_path / "results"
+    m = Persistence()
+    m.n_bins = 64
+    run_method(m, tiny, results / "tiny", log=lambda s: None)
+    out = tmp_path / "bench_review.json"
+    subprocess.run([sys.executable, str(root / "scripts/export_bench_review.py"), "--suite", "tiny",
+                    "--bench-dir", str(tiny.parent), "--results", str(results), "--out", str(out)],
+                   check=True, capture_output=True)
+    d = json.loads(out.read_text())  # strict JSON
+    assert d["suite"]["name"] == "tiny" and set(d["cases"]) == {"c00", "c01", "c02"}
+    assert "persistence" in d["cases"]["c00"]["kymos"] and d["cases"]["c00"]["kymos"]["simulator"]
