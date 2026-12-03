@@ -9,6 +9,7 @@ from __future__ import annotations
 import argparse
 import base64
 import json
+import re
 from pathlib import Path
 
 import numpy as np
@@ -80,8 +81,11 @@ def main() -> None:
     for run in args.runs:
         run = Path(run)
         if (run / "history.json").exists():
-            training[run.name] = {"history": json.loads((run / "history.json").read_text()),
-                                  "config": json.loads((run / "config.json").read_text())}
+            hist = json.loads((run / "history.json").read_text())
+            if hist.get("seconds") is None and (run / "train.log").exists():  # older runs: last "(Ns)" in the log
+                found = re.findall(r"\((\d+)s\)", (run / "train.log").read_text(encoding="utf-8"))
+                hist["seconds"] = float(found[-1]) if found else None
+            training[run.name] = {"history": hist, "config": json.loads((run / "config.json").read_text())}
     out = {"suite": {k: suite[k] for k in ("name", "notes", "members", "eval_bins", "ring_bins", "version")}
                     | {"checksum": manifest["suite_checksum"], "cases": suite["cases"]},
            "methods": {label: {"summary": r["summary"], "seconds_per_case": r["seconds_per_case"],
