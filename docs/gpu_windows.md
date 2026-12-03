@@ -120,8 +120,11 @@ lowest so far. `config.json` is written at the start, so a run can be stopped ea
 3. Results for the review page:
 
    ```
-   python scripts/export_review.py --data data/lattice_v2 --model runs/flow_v2 --out review_v2.json
+   python scripts/export_review.py --data data/lattice_v2 --model runs/flow_v2 --out review_v2.json --n-bins 512 --members 1
    ```
+
+   `--n-bins 512` sets the display resolution and `--members 1` keeps one ensemble member per
+   calibration colony. Together they keep the file at about 10 MB.
 
 4. The worked example for the "How the model works" tab:
 
