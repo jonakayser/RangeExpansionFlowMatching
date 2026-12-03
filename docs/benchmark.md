@@ -90,3 +90,20 @@ A new method needs only a class with `label`, `n_bins` and
 Results go to `results/bench/<suite>/<method>/result.json`. The comparison is written to
 `results/bench/<suite>/report.md` and `summary.json`. Add `--device cuda` to `bench_run.py`
 on a GPU machine, and use `--suite full` there.
+
+## Known limitation: the ground truth conditions on the exact lattice
+
+The simulator restarts all begin from the same *lattice* state: every cell in place. Methods only
+see the *ring*: resistant fraction and radius per bin, every 2 steps. On `cpu_small` the restarts
+barely differ. The two halves of an ensemble differ by 0.004 in the final resistant fraction (W1)
+and by 0.3 steps in takeover time. Once the lattice state at step 30 is fixed, the future is
+almost determined.
+
+A ring-based model cannot know the lattice, so its ensemble is expected to be wider than this
+ground truth, and its coverage scores are pessimistic. The headline metrics therefore mainly
+measure whether the mean outcome is right.
+
+A truth that conditions on the ring only would need many different lattices that share the same
+ring history. One option is to restart from earlier steps of many colonies with the same
+parameters and keep those whose rings at the start step match. That is a possible extension,
+not implemented yet.
