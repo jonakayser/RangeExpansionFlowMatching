@@ -13,6 +13,11 @@ See [`vision.md`](vision.md) for the scientific goals and roadmap.
 - **Phase 2:** statistics and a boundary random-walk baseline.
 - **Phase 3:** a conditional flow-matching model.
 - **Phase 4:** calibration against repeated simulations from the same state.
+- **Benchmark:** fixed suites of fresh test colonies with simulator ensembles as ground truth,
+  one interface for every method, and headline metrics against a noise floor
+  ([`docs/benchmark.md`](docs/benchmark.md)).
+- **Whole-trajectory model:** a flow model that generates a colony's entire future kymograph in
+  one sample (`refm.ml.kymo`).
 
 The CPU settings below use 256 bins and a small network. The GPU run trains at the full 2,048
 bins (see "GPU results" below).
@@ -78,7 +83,9 @@ src/refm/
   baselines.py     boundary random-walk baseline (fitted alpha, D)
   ml/data.py       training pairs and encoding (state, growth, treatment conditioning)
   ml/model.py      circular 1D U-Net with FiLM conditioning
-  ml/flow.py       flow-matching training, Euler sampler, ensemble rollouts
+  ml/flow.py       flow-matching training, Euler sampler, ensemble rollouts (optional history)
+  ml/kymo.py       whole-trajectory (kymograph) flow model: 2D U-Net over time x angle
+  bench/           benchmark suites, ground-truth builder, methods, metrics, runner
   viz.py           overview figure for one trajectory
 scripts/
   generate_eden_rings.py          build an HDF5 ring dataset from the minimal Eden model
@@ -90,6 +97,10 @@ scripts/
   train_flow.py                   train the flow model
   calibrate.py                    model and baseline vs repeated simulations
   export_review.py                results JSON for the review page
+  train_kymo.py                   train the whole-trajectory model
+  bench_build.py                  build a benchmark suite (simulator restarts)
+  bench_run.py, bench_report.py   run methods on a suite, compare them
+  export_bench_review.py          benchmark JSON for the review page
 tests/
 ```
 

@@ -134,6 +134,34 @@ lowest so far. `config.json` is written at the start, so a run can be stopped ea
 
 The two JSON files are all the review page needs.
 
+## 5. Benchmark and the whole-trajectory model
+
+See [`benchmark.md`](benchmark.md) for what the benchmark measures. On the GPU machine, use the
+`full` suite: 48 test colonies with 64 simulator restarts each, frames every 4 steps,
+compared at 512 bins.
+
+1. Build the ground truth. This runs on CPU, so give it most of the cores. Check that
+   `suite_checksum` in `data/bench/full/manifest.json` matches the value reported in the
+   pull request, if one was built elsewhere.
+
+   ```
+   python scripts/bench_build.py --suite full --workers 20
+   ```
+
+2. Train the whole-trajectory (kymograph) model at GPU size: 32 frames of 4 steps, 512 bins.
+
+   ```
+   python scripts/train_kymo.py --data data/lattice_v2 --out runs/kymo_v2_gpu --n-bins 512 --frames 32 --dt 4 --history 4 --width 64 --mults 1 2 2 4 4 --batch-size 32 --steps 20000 --warmup 1000 --log-every 200 --eval-every 2000 --device cuda
+   ```
+
+3. Run all methods on the suite. `runs/flow_v2` is the step-by-step model from the first GPU run.
+
+   ```
+   python scripts/bench_run.py --suite full --device cuda --method persistence --method walk:data/lattice_v2 --method ar:runs/flow_v2 --method kymo:runs/kymo_v2_gpu
+   ```
+
+The comparison is written to `results/bench/full/report.md` and `summary.json`.
+
 ## Tips for remote desktop
 
 - **Keep runs alive:** close the remote-desktop window (disconnect) instead of signing out.
