@@ -82,7 +82,12 @@ def build_model(cfg: TrainConfig) -> RingUNet:
 
 def train(train_trajs: Sequence[RingTrajectory], valid_trajs: Sequence[RingTrajectory], cfg: TrainConfig,
           out_dir: str | Path, log: Callable[[str], None] = print) -> dict:
-    """Train a velocity model; writes ``model.pt`` (EMA weights), ``config.json`` and ``history.json``."""
+    """Train a velocity model; writes ``model.pt``, ``config.json`` and ``history.json``.
+
+    ``model.pt`` holds the EMA weights with the lowest validation loss so far (checked every
+    ``eval_every`` steps). ``config.json`` is written at the start and ``history.json`` at every
+    evaluation, so a run stopped early leaves a loadable model.
+    """
     torch.manual_seed(cfg.seed)
     torch.set_num_threads(cfg.threads)
     device = resolve_device(cfg.device)
@@ -105,7 +110,8 @@ def train(train_trajs: Sequence[RingTrajectory], valid_trajs: Sequence[RingTraje
 
     valid_idx = np.random.default_rng(1).choice(len(ds_valid), size=min(512, len(ds_valid)), replace=False)
     vcond, vx1, vglob = (torch.from_numpy(a).to(device) for a in ds_valid.batch(valid_idx))
-    history = {"step": [], "loss": [], "valid_step": [], "valid_loss": []}
+    history = {"step": [], "loss": [], "valid_step": [], "valid_loss": [], "best_step": None, "best_valid_loss": None}
+    (out / "config.json").write_text(json.dumps(asdict(cfg), indent=1))
     t0, running = time.time(), []
     for step in range(1, cfg.steps + 1):
         idx = rng.integers(len(ds_train), size=cfg.batch_size)
@@ -129,10 +135,13 @@ def train(train_trajs: Sequence[RingTrajectory], valid_trajs: Sequence[RingTraje
             vl = evaluate_loss(model, ema, vcond, vx1, vglob, cfg.t_sampling)
             history["valid_step"].append(step)
             history["valid_loss"].append(vl)
-            log(f"  valid loss (EMA weights) {vl:.4f}")
-            torch.save({k: v.detach().cpu() for k, v in ema.shadow.items()}, out / "model.pt")
-    (out / "config.json").write_text(json.dumps(asdict(cfg), indent=1))
-    (out / "history.json").write_text(json.dumps(history))
+            best = history["best_valid_loss"] is None or vl < history["best_valid_loss"]
+            if best:
+                history["best_step"], history["best_valid_loss"] = step, vl
+                torch.save({k: v.detach().cpu() for k, v in ema.shadow.items()}, out / "model.pt")
+            log(f"  valid loss (EMA weights) {vl:.4f}" + (" (best, saved)" if best else
+                                                          f" (best {history['best_valid_loss']:.4f} at step {history['best_step']})"))
+            (out / "history.json").write_text(json.dumps(history))
     return history
 
 

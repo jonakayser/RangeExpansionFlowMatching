@@ -60,10 +60,13 @@ def test_interval_treatment():
 def test_training_reduces_loss_and_rollout(tmp_path):
     trajs = [toy_traj(s) for s in range(6)]
     cfg = TrainConfig(n_bins=64, width=16, mults=(1, 2, 2), batch_size=16, steps=60, warmup=10, log_every=20,
-                      eval_every=60, threads=1)
+                      eval_every=20, threads=1)
     hist = train(trajs[:5], trajs[5:], cfg, tmp_path, log=lambda s: None)
     assert hist["loss"][-1] < hist["loss"][0]
-    assert (tmp_path / "model.pt").exists()
+    assert (tmp_path / "model.pt").exists() and (tmp_path / "config.json").exists()
+    assert hist["valid_step"] == [20, 40, 60]
+    assert hist["best_valid_loss"] == min(hist["valid_loss"])
+    assert hist["best_step"] == hist["valid_step"][int(np.argmin(hist["valid_loss"]))]
     from refm.ml.flow import load_model
 
     model, _ = load_model(tmp_path)

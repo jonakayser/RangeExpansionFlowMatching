@@ -4,7 +4,7 @@ Flow-matching models for the stochastic front dynamics of growing two-population
 biofilms (drug-sensitive majority, resistant minority), before and after treatment.
 See [`vision.md`](vision.md) for the scientific goals and roadmap.
 
-**Status:** a CPU prototype of the full loop runs:
+**Status:** the full loop runs, as a CPU prototype and at full resolution on a GPU:
 - **Simulator:** the lab's lattice simulation from
   [KayserLab/spatial_prediction](https://github.com/KayserLab/spatial_prediction), ported
   into `refm.sim.lattice`. It is identical draw for draw to the original.
@@ -14,7 +14,8 @@ See [`vision.md`](vision.md) for the scientific goals and roadmap.
 - **Phase 3:** a conditional flow-matching model.
 - **Phase 4:** calibration against repeated simulations from the same state.
 
-Real training needs a GPU: the CPU settings here use 256 bins and a small network.
+The CPU settings below use 256 bins and a small network. The GPU run trains at the full 2,048
+bins (see "GPU results" below).
 
 ## Install
 
@@ -59,6 +60,8 @@ training command and calibration.
    ```bash
    python scripts/export_review.py --data data/lattice_v1 --model runs/flow_v1 --out review.json
    ```
+
+   For a 2,048-bin model, add `--n-bins 512 --members 1`. This keeps the file at about 10 MB.
 
 ## Layout
 
@@ -194,10 +197,35 @@ Pillow >= 11. The checkout itself is not modified.
   - Δt = 4 steps works best.
   - Projecting rings onto sector structure biases sectors to widen, so it is off by default.
 
+## GPU results (`runs/flow_v2`)
+
+- **Data:** `data/lattice_v2`, 480 colonies with p_S/p_R between 0.85 and 1.15, so 36 % of them are
+  near-neutral (|p_S/p_R − 1| < 0.05) against 11 % in v1. 30 minutes with 20 workers on a 24-core
+  i9-13900.
+- **Training:** 2,048 bins, 10.6M parameters, 20,000 steps of 64 pairs, 27 min on an RTX 4090.
+  - Best validation loss 0.0185 at step 12,000; that checkpoint is the saved model.
+  - A 40,000-step run reached its minimum at step 20,000 and then overfitted.
+- **Treated calibration:** 12 colonies, 64 simulator restarts each, full treatment from step 80.
+  - The final resistant fraction is within 0.05 of the simulator in all 12 colonies, and closer to
+    it than the baseline in all 12.
+  - Takeover (90 % resistant) comes 1 % early to 12 % late, instead of 23 % early.
+  - Sectors no longer merge too fast: after 40 steps the model has 1.07 times the simulator's
+    sector count, against 0.70 in v1.
+- **Untreated calibration:** 12 colonies, 64 restarts each, from step 30.
+  - Within 0.05 of the simulator in 8 of 12 colonies (v1: 2 of 6).
+  - The other 4 are near-neutral (p_S/p_R − 1 from −0.055 to −0.015) and end too sensitive:
+    0.23 vs 0.62, 0.45 vs 0.60, 0.23 vs 0.46 and 0.01 vs 0.18 at step 160. The CPU model overshot
+    towards resistant instead.
+  - The mean radius is 45–90 cells too large after 130 steps in all 12 colonies. The baseline is
+    within 8 cells.
+- **Front roughness:** the model is closer to the simulator than the baseline in 23 of 24 colonies.
+
 **Next:**
-- Train at 2,048 bins on a GPU.
+- Compare the model's one-interval growth with the simulator's, per bin and by cell type, to find
+  where the untreated drift starts.
+- Generate more colonies (about 1,000) rather than training longer.
 - Give the model a longer history or an estimated fitness.
-- Generate more near-neutral colonies.
+- Re-run the rollout ablation (`scripts/ablate_rollout.py`) with the GPU model.
 - Add streaksim and the yeast movies.
 
 ## Lattice simulation (main simulator)

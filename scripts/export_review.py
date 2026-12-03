@@ -71,6 +71,7 @@ def main() -> None:
     ap.add_argument("--n-bins", type=int, default=256)
     ap.add_argument("--examples", type=int, nargs="+", default=None, help="colony indices to show")
     ap.add_argument("--viewer", type=int, default=14, help="colonies in the interactive viewer")
+    ap.add_argument("--members", type=int, default=3, help="ensemble members per calibration colony and kind")
     args = ap.parse_args()
 
     data = Path(args.data)
@@ -127,7 +128,7 @@ def main() -> None:
                 f = cal_dir / f"{key}_{kind}.h5"
                 if f.exists():
                     members, _ = load_rings(f)
-                    ens[kind] = [kymo(m, args.n_bins) for m in members[:3]]
+                    ens[kind] = [kymo(m, args.n_bins) for m in members[: args.members]]
             res["members"] = ens
         out["calibrations"][label] = cal
         if (cal_dir / "ablation.json").exists():

@@ -88,16 +88,20 @@ run to measure the speed:
 python scripts/train_flow.py --data data/lattice_v2 --out runs/speedtest --n-bins 2048 --width 64 --mults 1 2 2 4 4 --batch-size 64 --steps 200 --log-every 50 --eval-every 200 --device cuda
 ```
 
-Then the real run:
+On an RTX 4090 this takes about 0.08 s per step (10.6M parameters). Then the real run:
 
 ```
-python scripts/train_flow.py --data data/lattice_v2 --out runs/flow_v2 --n-bins 2048 --width 64 --mults 1 2 2 4 4 --batch-size 64 --steps 40000 --warmup 1000 --log-every 200 --eval-every 2000 --cond-noise 0.02 --device cuda
+python scripts/train_flow.py --data data/lattice_v2 --out runs/flow_v2 --n-bins 2048 --width 64 --mults 1 2 2 4 4 --batch-size 64 --steps 20000 --warmup 1000 --log-every 200 --eval-every 2000 --cond-noise 0.02 --device cuda
 ```
+
+A 40,000-step run on `lattice_v2` reached its lowest validation loss (0.0185) at step 20,000
+and then rose slowly (0.0189 at 40,000) while the training loss kept falling, so 20,000 steps
+is enough for this dataset. That takes about 26 minutes on an RTX 4090.
 
 The number of `--mults` entries is the number of U-Net levels. The bin count must be divisible
-by 2 for every level after the first (2048 / 16 = 128 bins at the bottleneck here). The best
-model so far (EMA weights) is saved to `runs/flow_v2/model.pt` at every evaluation, so a run
-can be stopped early.
+by 2 for every level after the first (2048 / 16 = 128 bins at the bottleneck here). At every
+evaluation, the EMA weights are saved to `runs/flow_v2/model.pt` if the validation loss is the
+lowest so far. `config.json` is written at the start, so a run can be stopped early.
 
 ## 4. Calibrate and export
 
@@ -116,8 +120,11 @@ can be stopped early.
 3. Results for the review page:
 
    ```
-   python scripts/export_review.py --data data/lattice_v2 --model runs/flow_v2 --out review_v2.json
+   python scripts/export_review.py --data data/lattice_v2 --model runs/flow_v2 --out review_v2.json --n-bins 512 --members 1
    ```
+
+   `--n-bins 512` sets the display resolution and `--members 1` keeps one ensemble member per
+   calibration colony. Together they keep the file at about 10 MB.
 
 4. The worked example for the "How the model works" tab:
 
