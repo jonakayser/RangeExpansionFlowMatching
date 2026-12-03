@@ -1,0 +1,98 @@
+"""Benchmark at toy size: build a tiny suite, run reference methods, compare and report."""
+import json
+
+import numpy as np
+import pytest
+
+from refm.baselines import BoundaryWalk
+from refm.bench.build import build_suite, load_case
+from refm.bench.methods import BoundaryWalkMethod, CaseInput, Persistence
+from refm.bench.metrics import HEADLINE, compare
+from refm.bench.run import report, run_method
+from refm.bench.suites import get_suite
+
+
+@pytest.fixture(scope="module")
+def tiny(tmp_path_factory):
+    root = tmp_path_factory.mktemp("bench")
+    return build_suite("tiny", root, workers=1, log=lambda s: None)
+
+
+def test_suites_are_balanced():
+    s = get_suite("cpu_small")
+    assert len(s.cases) == 12 and len({c.seed for c in s.cases}) == 12
+    fit = np.array([c.fitness for c in s.cases])
+    assert (np.abs(fit) < 0.05).sum() == 8 and (fit < 0).sum() == 6
+    assert {c.onset for c in s.cases} == {None, 46, 78, 110}
+    assert all(c.seed < 202600000 and c.seed >= 7_000_000 for c in s.cases)  # never a training seed
+    full = get_suite("full")
+    assert len(full.cases) == 48 and full.members == 64
+
+
+def test_build_is_deterministic(tiny, tmp_path):
+    again = build_suite("tiny", tmp_path, workers=1, log=lambda s: None)
+    a = json.loads((tiny / "manifest.json").read_text())
+    b = json.loads((again / "manifest.json").read_text())
+    assert a["complete"] and a["suite_checksum"] == b["suite_checksum"]
+    hist, sims = load_case(tiny, "c00")
+    assert hist.time[-1] == 8 and len(sims) == 4
+    np.testing.assert_array_equal(sims[0].time, [8, 16, 24])
+    # all restarts start from the same state, then differ
+    np.testing.assert_array_equal(sims[0].fraction[0], sims[1].fraction[0])
+    assert not np.array_equal(sims[0].radius[-1], sims[1].radius[-1])
+
+
+def test_treatment_plan_of_cases(tiny):
+    _, sims = load_case(tiny, "c01")  # onset 16
+    case = next(c for c in get_suite("tiny").cases if c.case_id == "c01")
+    assert next(c for c in get_suite("tiny").cases if c.case_id == "c02").onset == 16
+    assert case.onset == 16
+    np.testing.assert_array_equal(sims[0].treatment_on, [False, True, True])
+
+
+def test_compare_of_simulator_with_itself_is_small(tiny):
+    _, sims = load_case(tiny, "c01")
+    sims = [s.pool(32) for s in sims]
+    res = compare(sims, sims, onset=16)
+    assert res["final_fraction_w1"] == 0 and res["radius_drift"] == 0 and res["takeover_w1"] == 0
+
+
+def test_run_reference_methods_and_report(tiny, tmp_path):
+    out = tmp_path / "results"
+    for m in (Persistence(), BoundaryWalkMethod(BoundaryWalk(alpha=0.8, diffusion=5.0))):
+        m.n_bins = 64
+        r = run_method(m, tiny, out, log=lambda s: None)
+        assert set(HEADLINE) <= set(r["cases"]["c00"]) and r["summary"]["all"]["n"] == 3
+    text = report(out)
+    assert "noise floor" in text and "persistence" in text and "walk" in text
+    assert json.loads((out / "summary.json").read_text())["methods"]
+
+
+def test_case_input_and_persistence(tiny):
+    hist, sims = load_case(tiny, "c00")
+    x = CaseInput("c00", hist, np.zeros(30), np.asarray(sims[0].time))
+    p = Persistence()
+    p.n_bins = 64
+    out = p.predict(x, 3)
+    assert len(out) == 3 and out[0].n_bins == 64
+    np.testing.assert_array_equal(out[0].time, [8, 16, 24])
+    assert np.all(np.diff(out[0].radius.mean(1)) >= 0)
+
+
+def test_export_for_review_page(tiny, tmp_path):
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[1]
+    results = tmp_path / "results"
+    m = Persistence()
+    m.n_bins = 64
+    run_method(m, tiny, results / "tiny", log=lambda s: None)
+    out = tmp_path / "bench_review.json"
+    subprocess.run([sys.executable, str(root / "scripts/export_bench_review.py"), "--suite", "tiny",
+                    "--bench-dir", str(tiny.parent), "--results", str(results), "--out", str(out)],
+                   check=True, capture_output=True)
+    d = json.loads(out.read_text())  # strict JSON
+    assert d["suite"]["name"] == "tiny" and set(d["cases"]) == {"c00", "c01", "c02"}
+    assert "persistence" in d["cases"]["c00"]["kymos"] and d["cases"]["c00"]["kymos"]["simulator"]

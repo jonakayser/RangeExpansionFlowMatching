@@ -13,6 +13,11 @@ See [`vision.md`](vision.md) for the scientific goals and roadmap.
 - **Phase 2:** statistics and a boundary random-walk baseline.
 - **Phase 3:** a conditional flow-matching model.
 - **Phase 4:** calibration against repeated simulations from the same state.
+- **Benchmark:** fixed suites of fresh test colonies with simulator ensembles as ground truth,
+  one interface for every method, and headline metrics against a noise floor
+  ([`docs/benchmark.md`](docs/benchmark.md)).
+- **Whole-trajectory model:** a flow model that generates a colony's entire future kymograph in
+  one sample (`refm.ml.kymo`).
 
 The CPU settings below use 256 bins and a small network. The GPU run trains at the full 2,048
 bins (see "GPU results" below).
@@ -78,7 +83,9 @@ src/refm/
   baselines.py     boundary random-walk baseline (fitted alpha, D)
   ml/data.py       training pairs and encoding (state, growth, treatment conditioning)
   ml/model.py      circular 1D U-Net with FiLM conditioning
-  ml/flow.py       flow-matching training, Euler sampler, ensemble rollouts
+  ml/flow.py       flow-matching training, Euler sampler, ensemble rollouts (optional history)
+  ml/kymo.py       whole-trajectory (kymograph) flow model: 2D U-Net over time x angle
+  bench/           benchmark suites, ground-truth builder, methods, metrics, runner
   viz.py           overview figure for one trajectory
 scripts/
   generate_eden_rings.py          build an HDF5 ring dataset from the minimal Eden model
@@ -90,6 +97,10 @@ scripts/
   train_flow.py                   train the flow model
   calibrate.py                    model and baseline vs repeated simulations
   export_review.py                results JSON for the review page
+  train_kymo.py                   train the whole-trajectory model
+  bench_build.py                  build a benchmark suite (simulator restarts)
+  bench_run.py, bench_report.py   run methods on a suite, compare them
+  export_bench_review.py          benchmark JSON for the review page
 tests/
 ```
 
@@ -227,6 +238,30 @@ Pillow >= 11. The checkout itself is not modified.
 - Give the model a longer history or an estimated fitness.
 - Re-run the rollout ablation (`scripts/ablate_rollout.py`) with the GPU model.
 - Add streaksim and the yeast movies.
+
+## Benchmark results (CPU, `cpu_small`)
+
+12 fresh test colonies, 32 simulator restarts each. Full tables and findings are in
+[`docs/benchmark_results.md`](docs/benchmark_results.md). Lower is better; the noise floor is
+0.004 on the final fraction and 0.3 steps on takeover.
+
+| Method | Final fraction (W1) | Takeover (W1, steps) | Survival (Brier) | Radius drift (cells) | s / case |
+|---|---:|---:|---:|---:|---:|
+| Persistence | 0.305 | 30.3 | 0.259 | 195 | 0.0 |
+| Boundary walk | 0.026 | 5.1 | **0.006** | 27 | 0.1 |
+| Step-by-step flow (lattice_v2) | 0.034 | 2.4 | 0.020 | 37 | 57 |
+| Step-by-step + history | **0.024** | 2.1 | 0.022 | **16** | 33 |
+| Whole trajectory (kymograph) | 0.040 | **1.7** | 0.030 | 25 | **4.4** |
+
+- **History helps most:** longer history is the biggest gain for the step-by-step model.
+- **The whole-trajectory model** has the best takeover timing and is 8–13× faster, but it is still
+  blurry and undertrained on CPU.
+- **The baseline still wins on sectors:** the boundary walk predicts per-sector survival best.
+
+**Next (GPU):**
+- Build the `full` suite.
+- Train the whole-trajectory model at 512 bins × 32 frames, and the history variant at 2,048 bins.
+- Run all methods (`docs/gpu_windows.md`, section 5).
 
 ## Lattice simulation (main simulator)
 

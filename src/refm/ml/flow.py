@@ -37,6 +37,8 @@ class TrainConfig:
     eval_every: int = 500
     threads: int = 4
     device: str = "auto"  # "auto" (CUDA if available), "cuda", "cpu"
+    history: int = 1  # past growth intervals in the condition
+    history_dt: int = 0  # steps per interval; 0 = the data's frame spacing (2 steps)
 
 
 def resolve_device(name: str = "auto") -> torch.device:
@@ -77,7 +79,7 @@ class EMA:
 
 
 def build_model(cfg: TrainConfig) -> RingUNet:
-    return RingUNet(width=cfg.width, mults=tuple(cfg.mults))
+    return RingUNet(cond_ch=2 + cfg.history, width=cfg.width, mults=tuple(cfg.mults))
 
 
 def train(train_trajs: Sequence[RingTrajectory], valid_trajs: Sequence[RingTrajectory], cfg: TrainConfig,
@@ -95,8 +97,8 @@ def train(train_trajs: Sequence[RingTrajectory], valid_trajs: Sequence[RingTraje
     out.mkdir(parents=True, exist_ok=True)
     enc = Encoding()
     pooled = lambda trs: [tr.pool(cfg.n_bins) for tr in trs]  # noqa: E731
-    ds_train = PairDataset(pooled(train_trajs), cfg.strides, enc)
-    ds_valid = PairDataset(pooled(valid_trajs), cfg.strides, enc)
+    ds_train = PairDataset(pooled(train_trajs), cfg.strides, enc, cfg.history, cfg.history_dt)
+    ds_valid = PairDataset(pooled(valid_trajs), cfg.strides, enc, cfg.history, cfg.history_dt)
     rng = np.random.default_rng(cfg.seed)
     gen = torch.Generator(device=device).manual_seed(cfg.seed)
 
@@ -187,7 +189,9 @@ def rollout_ensemble(model, f0: np.ndarray, r0: np.ndarray, g0: np.ndarray, t0: 
     """Sample ``members`` futures of one ring from time ``t0`` to ``t_end`` in steps of ``dt``.
 
     ``f0, r0`` are the ring at ``t0`` (N bins, the model's resolution) and ``g0`` the
-    growth per step over the preceding interval. ``plan`` is the per-step treatment plan.
+    growth per step over the preceding interval, shape (N,), or over the K preceding
+    intervals, shape (K, N), most recent first, for a model trained with ``history`` K > 1
+    (then ``dt`` must equal its ``history_dt``). ``plan`` is the per-step treatment plan.
     ``project``: after every step, project the resistant fraction onto sector structure
     (:func:`refm.rings.project.project_sectors` with this isolated-bin threshold); None
     (default) keeps the raw model output. Projection removes fractional noise from a
@@ -201,6 +205,7 @@ def rollout_ensemble(model, f0: np.ndarray, r0: np.ndarray, g0: np.ndarray, t0: 
     f = np.repeat(np.asarray(f0, np.float32)[None], M, 0)
     r = np.repeat(np.asarray(r0, np.float32)[None], M, 0)
     g = np.repeat(np.asarray(g0, np.float32)[None], M, 0)
+    multi = g.ndim == 3  # (M, K, N): keep a sliding window of past growth
     t = float(t0)
     frames_f, frames_r, times, treat = [f.copy()], [r.copy()], [t], [bool(plan[min(int(t), len(plan) - 1)])]
     while t + dt <= t_end + 1e-9:
@@ -209,7 +214,8 @@ def rollout_ensemble(model, f0: np.ndarray, r0: np.ndarray, g0: np.ndarray, t0: 
         glob = torch.from_numpy(np.stack([enc.encode_globals(dt, share, now, tau, float(r[m].mean()))
                                           for m in range(M)]))
         x = sample(model, cond, glob.to(dev), n_steps, gen).cpu().numpy()
-        f, r_new, g = enc.decode_target(x, r, dt, snap)
+        f, r_new, g_new = enc.decode_target(x, r, dt, snap)
+        g = np.concatenate([g_new[:, None], g[:, :-1]], axis=1) if multi else g_new
         if project is not None:
             f = project_sectors(f, isolated=project)
         r = r_new.astype(np.float32)
