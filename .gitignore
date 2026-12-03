@@ -11,3 +11,4 @@ dist/
 *.h5
 *.log
 /runs/
+/results/

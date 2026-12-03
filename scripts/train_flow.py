@@ -14,23 +14,8 @@ import argparse
 import json
 from pathlib import Path
 
-from refm.data import load_rings
+from refm.ml.data import load_split
 from refm.ml.flow import TrainConfig, train
-
-
-def load_split(path: str):
-    p = Path(path)
-    if p.is_dir():
-        full = p / "rings_full.h5"
-        files = [full] if full.exists() else sorted((p / "shards").glob("colony_*.h5"))
-    else:
-        files = [p]
-    trajs = [tr for f in files for tr in load_rings(f)[0]]
-    train_set = [t for t in trajs if t.meta.get("split", "train") == "train"]
-    valid_set = [t for t in trajs if t.meta.get("split") == "valid"]
-    if not valid_set:  # e.g. while only training shards exist
-        valid_set, train_set = train_set[-max(1, len(train_set) // 8):], train_set[: -max(1, len(train_set) // 8)]
-    return train_set, valid_set
 
 
 def main() -> None:

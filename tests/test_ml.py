@@ -16,7 +16,7 @@ def toy_traj(seed, T=12, N=64):
     for t in range(T):
         f[t, (a + np.arange(w + t)) % N] = 1
     r = 100 + 8 * np.arange(T)[:, None] + rng.normal(0, 1, (T, N))
-    plan = [0] * 10 + [1] * 20
+    plan = [0] * 10 + [1] * (2 * T + 10)
     return RingTrajectory(fraction=f, radius=r, time=np.arange(T) * 2.0, treatment_on=np.asarray(plan)[::2][:T] > 0,
                           meta={"treatment_plan": plan})
 
@@ -85,3 +85,26 @@ def test_cfm_loss_scalar():
     assert loss.ndim == 0 and loss.item() > 0
     x = sample(m.eval(), torch.randn(2, 3, 32), torch.randn(2, 5), n_steps=3)
     assert x.shape == (2, 2, 32)
+
+
+def test_history_conditioning_and_rollout(tmp_path):
+    trajs = [toy_traj(s, T=16) for s in range(6)]
+    ds = PairDataset(trajs, strides=(2,), history=3, history_dt=4)
+    cond, x1, glob = ds.item(0)
+    assert cond.shape == (5, 64)
+    i, k, m = ds.index[0]
+    assert k == 6  # 3 intervals of 4 steps = 6 frames of 2 steps
+    g = ds.growth_history(trajs[i], k)
+    np.testing.assert_allclose(g[0], (trajs[i].radius[k] - trajs[i].radius[k - 2]) / 4)
+    cfg = TrainConfig(n_bins=64, width=16, mults=(1, 2), batch_size=8, steps=10, warmup=2, log_every=5,
+                      eval_every=10, threads=1, history=3, history_dt=4, strides=(2,))
+    train(trajs[:5], trajs[5:], cfg, tmp_path, log=lambda s: None)
+    from refm.ml.flow import load_model
+
+    model, cfg2 = load_model(tmp_path)
+    assert cfg2.history == 3
+    tr = trajs[5]
+    g0 = np.stack([(tr.radius[6 - 2 * j] - tr.radius[4 - 2 * j]) / 4 for j in range(3)])
+    ens = rollout_ensemble(model, tr.fraction[6], tr.radius[6], g0, 12.0, np.asarray(tr.meta["treatment_plan"], float),
+                           28.0, 4, members=2, n_steps=2)
+    assert ens[0].n_frames == 5
