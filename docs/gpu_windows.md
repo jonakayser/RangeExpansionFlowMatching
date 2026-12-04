@@ -140,27 +140,52 @@ See [`benchmark.md`](benchmark.md) for what the benchmark measures. On the GPU m
 `full` suite: 48 test colonies with 64 simulator restarts each, frames every 4 steps,
 compared at 512 bins.
 
-1. Build the ground truth. This runs on CPU, so give it most of the cores. Check that
-   `suite_checksum` in `data/bench/full/manifest.json` matches the value reported in the
-   pull request, if one was built elsewhere.
+1. Check that this machine tests the same thing as the cloud. Build the small suite and compare
+   `suite_checksum` in `data/bench/cpu_small/manifest.json` with the value in
+   [`benchmark_results.md`](benchmark_results.md) (`fa73087b…`). Then build the ground truth of
+   the full suite. Both run on CPU, so give them most of the cores. They can run while a model
+   trains on the GPU. With 20 workers on an i9-13900 the small suite takes about 6 minutes and
+   the full suite about an hour.
 
    ```
+   python scripts/bench_build.py --suite cpu_small --workers 20
    python scripts/bench_build.py --suite full --workers 20
    ```
 
-2. Train the whole-trajectory (kymograph) model at GPU size: 32 frames of 4 steps, 512 bins.
+2. Train the whole-trajectory (kymograph) model at GPU size: 32 frames of 4 steps, 512 bins, a
+   history of 6 intervals of 4 steps (24 steps, as on CPU). This takes about 0.32 s per step on an
+   RTX 4090, so a little under 2 hours.
 
    ```
-   python scripts/train_kymo.py --data data/lattice_v2 --out runs/kymo_v2_gpu --n-bins 512 --frames 32 --dt 4 --history 4 --width 64 --mults 1 2 2 4 4 --batch-size 32 --steps 20000 --warmup 1000 --log-every 200 --eval-every 2000 --device cuda
+   python scripts/train_kymo.py --data data/lattice_v2 --out runs/kymo_v2_gpu --n-bins 512 --frames 32 --dt 4 --history 6 --width 64 --mults 1 2 2 4 4 --batch-size 32 --steps 20000 --warmup 1000 --log-every 200 --eval-every 2000 --device cuda
    ```
 
-3. Run all methods on the suite. `runs/flow_v2` is the step-by-step model from the first GPU run.
+3. Train the step-by-step control with the same history at 2,048 bins (about 0.09 s per step).
+   It must use `--history-dt 4`: the full suite outputs every 4 steps, and a history model rolls
+   out in steps of its history interval.
 
    ```
-   python scripts/bench_run.py --suite full --device cuda --method persistence --method walk:data/lattice_v2 --method ar:runs/flow_v2 --method kymo:runs/kymo_v2_gpu
+   python scripts/train_flow.py --data data/lattice_v2 --out runs/ar_hist_v2_gpu --n-bins 2048 --width 64 --mults 1 2 2 4 4 --batch-size 64 --steps 20000 --warmup 1000 --log-every 200 --eval-every 2000 --cond-noise 0.02 --history 6 --history-dt 4 --strides 2 --device cuda
    ```
 
-The comparison is written to `results/bench/full/report.md` and `summary.json`.
+4. Run all methods on the suite. `runs/flow_v2` is the step-by-step model from the first GPU run.
+
+   ```
+   python scripts/bench_run.py --suite full --device cuda --method persistence --method walk:data/lattice_v2 --method ar:runs/flow_v2 --method ar:runs/ar_hist_v2_gpu --method kymo:runs/kymo_v2_gpu
+   ```
+
+   To compare with the cloud's CPU numbers, run the GPU models on `cpu_small` too:
+
+   ```
+   python scripts/bench_run.py --suite cpu_small --device cuda --method ar:runs/flow_v2 --method ar:runs/ar_hist_v2_gpu --method kymo:runs/kymo_v2_gpu
+   ```
+
+The comparison is written to `results/bench/<suite>/report.md` and `summary.json`. For the review
+page:
+
+```
+python scripts/export_bench_review.py --suite full --runs runs/kymo_v2_gpu runs/ar_hist_v2_gpu runs/flow_v2 --out bench_review_full.json
+```
 
 ## Tips for remote desktop
 

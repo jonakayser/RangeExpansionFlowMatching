@@ -65,7 +65,10 @@ every table.
 | `kymo:<model dir>` | Whole-trajectory flow model (`refm.ml.kymo`): the whole future kymograph in one sample |
 
 A new method needs only a class with `label`, `n_bins` and
-`predict(case_input, members, seed)` (see `src/refm/bench/methods.py`).
+`predict(case_input, members, seed)` (see `src/refm/bench/methods.py`). Its `n_bins` must be a
+multiple of the suite's evaluation resolution, because the predictions are pooled down to it.
+The two baselines run at 256 bins, or at the evaluation resolution if that is larger (512 on
+`full`).
 
 ## Running it
 

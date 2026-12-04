@@ -11,6 +11,7 @@ Results go to ``results/bench/<suite>/<method>/result.json``; then run bench_rep
 from __future__ import annotations
 
 import argparse
+import json
 from pathlib import Path
 
 from refm.bench.methods import make_method
@@ -34,10 +35,13 @@ def main() -> None:
 
     torch.set_num_threads(args.threads)
     out = Path(args.out) / args.suite
+    suite_dir = Path(args.bench_dir) / args.suite
+    eval_bins = json.loads((suite_dir / "manifest.json").read_text())["suite"]["eval_bins"]
     for spec in args.method:
-        method = make_method(spec, device=args.device, euler_steps=args.euler_steps, cache_dir=out / "_cache")
+        method = make_method(spec, device=args.device, euler_steps=args.euler_steps, cache_dir=out / "_cache",
+                             eval_bins=eval_bins)
         print(f"{method.label}:", flush=True)
-        run_method(method, Path(args.bench_dir) / args.suite, out, members=args.members, seed=args.seed,
+        run_method(method, suite_dir, out, members=args.members, seed=args.seed,
                    log=lambda s: print(s, flush=True))
     print(report(out))
 
