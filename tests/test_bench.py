@@ -6,7 +6,7 @@ import pytest
 
 from refm.baselines import BoundaryWalk
 from refm.bench.build import build_suite, load_case
-from refm.bench.methods import BoundaryWalkMethod, CaseInput, Persistence
+from refm.bench.methods import BoundaryWalkMethod, CaseInput, Persistence, baseline_bins, make_method
 from refm.bench.metrics import HEADLINE, compare
 from refm.bench.run import report, run_method
 from refm.bench.suites import get_suite
@@ -66,6 +66,24 @@ def test_run_reference_methods_and_report(tiny, tmp_path):
     text = report(out)
     assert "noise floor" in text and "persistence" in text and "walk" in text
     assert json.loads((out / "summary.json").read_text())["methods"]
+
+
+def test_baselines_run_at_a_multiple_of_the_evaluation_resolution(tmp_path):
+    assert [baseline_bins(n) for n in (None, 32, 128, 256, 512, 96)] == [256, 256, 256, 256, 512, 288]
+    assert make_method("persistence", eval_bins=128).n_bins == 256
+    assert make_method("persistence", eval_bins=512).n_bins == 512
+    # the walk is fitted and run at the same resolution (a cached fit needs no dataset)
+    cache = tmp_path / "_cache"
+    cache.mkdir()
+    (cache / "walk_lattice_x_512.json").write_text(json.dumps(BoundaryWalk(alpha=0.8, diffusion=5.0).to_dict()))
+    m = make_method("walk:data/lattice_x", cache_dir=cache, eval_bins=512)
+    assert m.n_bins == 512 and m.label == "walk:lattice_x" and m.params.alpha == 0.8
+
+
+def test_run_method_rejects_a_resolution_the_suite_cannot_pool(tiny, tmp_path):
+    with pytest.raises(ValueError, match="48 bins"):
+        run_method(Persistence(n_bins=48), tiny, tmp_path, log=lambda s: None)  # tiny compares at 32 bins
+    assert not (tmp_path / "persistence").exists()
 
 
 def test_case_input_and_persistence(tiny):

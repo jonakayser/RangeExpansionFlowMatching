@@ -56,6 +56,10 @@ def run_method(method, suite_dir: str | Path, out_dir: str | Path, *, members: i
     suite = manifest["suite"]
     members = members or suite["members"]
     n_eval = suite["eval_bins"]
+    native = getattr(method, "n_bins", None)
+    if native is not None and native % n_eval:
+        raise ValueError(f"{method.label} works at {native} bins, which the suite's evaluation resolution "
+                         f"({n_eval} bins) does not divide")
     ref = reference_stats(suite_dir, out_dir)["cases"]
     per_case, timing = {}, {}
     mdir = out_dir / method.label.replace(":", "_").replace("/", "_")
