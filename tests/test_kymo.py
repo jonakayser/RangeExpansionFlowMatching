@@ -4,7 +4,8 @@ import pytest
 torch = pytest.importorskip("torch")
 
 from refm.data import RingTrajectory  # noqa: E402
-from refm.ml.kymo import KymoConfig, KymoDataset, build_kymo, load_kymo, sample_kymo, train_kymo  # noqa: E402
+from refm.ml.kymo import (KymoConfig, KymoDataset, build_kymo, load_kymo, masked_cfm_loss,  # noqa: E402
+                          masked_cfm_loss_chunked, sample_kymo, train_kymo)
 
 
 def toy(seed, T=41, N=32):
@@ -55,6 +56,18 @@ def test_unet_rotation_equivariance():
         y = m(x, t, c, g)
         y2 = m(torch.roll(x, 8, -1), t, torch.roll(c, 8, -1), g)
     torch.testing.assert_close(torch.roll(y, 8, -1), y2, atol=1e-4, rtol=1e-4)
+
+
+def test_chunked_validation_loss_matches():
+    cfg = KymoConfig(**CFG)
+    ds = KymoDataset([toy(s) for s in range(3)], cfg)
+    cond, x1, glob, mask = (torch.from_numpy(a) for a in ds.batch(np.arange(len(ds))))
+    m = build_kymo(cfg).eval()
+    with torch.no_grad():
+        full = masked_cfm_loss(m, cond, x1, glob, mask, "logit_normal", torch.Generator().manual_seed(5))
+    chunked = masked_cfm_loss_chunked(m, cond, x1, glob, mask, "logit_normal", torch.Generator().manual_seed(5), chunk=7)
+    assert 0 < len(ds) % 7  # the last chunk is partial
+    torch.testing.assert_close(chunked, full, rtol=1e-5, atol=1e-6)
 
 
 def test_train_and_sample(tmp_path):
