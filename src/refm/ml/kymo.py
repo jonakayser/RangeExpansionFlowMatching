@@ -251,6 +251,28 @@ def masked_cfm_loss(model, cond, x1, glob, mask, t_mode="logit_normal", gen=None
     return (err * w).sum() / w.sum().clamp_min(1.0)
 
 
+@torch.no_grad()
+def masked_cfm_loss_chunked(model, cond, x1, glob, mask, t_mode="logit_normal", gen=None, chunk: int = 32):
+    """``masked_cfm_loss`` evaluated ``chunk`` windows at a time, for large validation batches on a GPU.
+
+    Noise and flow times are drawn for the whole batch first, in the same order, so the result
+    equals the unchunked loss up to floating-point summation order.
+    """
+    x0 = torch.randn(x1.shape, generator=gen, device=x1.device)
+    t = sample_flow_time(x1.shape[0], t_mode, gen, x1.device)
+    num = torch.zeros((), device=x1.device)
+    den = torch.zeros((), device=x1.device)
+    for i in range(0, x1.shape[0], chunk):
+        s = slice(i, i + chunk)
+        tt = t[s][:, None, None, None]
+        xt = (1 - tt) * x0[s] + tt * x1[s]
+        err = (model(xt, t[s], cond[s], glob[s]) - (x1[s] - x0[s])) ** 2
+        w = mask[s][:, None, :, None].expand_as(err)
+        num += (err * w).sum()
+        den += w.sum()
+    return num / den.clamp_min(1.0)
+
+
 # ------------------------------------------------------------------- training
 def train_kymo(train_trajs, valid_trajs, cfg: KymoConfig, out_dir, log: Callable[[str], None] = print) -> dict:
     """Same conventions as refm.ml.flow.train: best EMA weights in model.pt, config.json, history.json."""
@@ -300,7 +322,8 @@ def train_kymo(train_trajs, valid_trajs, cfg: KymoConfig, out_dir, log: Callable
             model.eval()
             with torch.no_grad():
                 g2 = torch.Generator(device=device).manual_seed(123)
-                vl = float(np.mean([masked_cfm_loss(model, *vb[:3], vb[3], cfg.t_sampling, g2).item() for _ in range(4)]))
+                vl = float(np.mean([masked_cfm_loss_chunked(model, *vb[:3], vb[3], cfg.t_sampling, g2).item()
+                                    for _ in range(4)]))
             model.load_state_dict(backup)
             model.train()
             history["valid_step"].append(step)

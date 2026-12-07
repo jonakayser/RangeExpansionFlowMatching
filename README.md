@@ -17,7 +17,8 @@ See [`vision.md`](vision.md) for the scientific goals and roadmap.
   one interface for every method, and headline metrics against a noise floor
   ([`docs/benchmark.md`](docs/benchmark.md)).
 - **Whole-trajectory model:** a flow model that generates a colony's entire future kymograph in
-  one sample (`refm.ml.kymo`).
+  one sample (`refm.ml.kymo`). Trained on the GPU, it and a step-by-step model with a longer
+  history are the two best methods on the benchmark so far (see "Benchmark results (GPU)").
 
 The CPU settings below use 256 bins and a small network. The GPU run trains at the full 2,048
 bins (see "GPU results" below).
@@ -238,6 +239,44 @@ Pillow >= 11. The checkout itself is not modified.
 - Give the model a longer history or an estimated fitness.
 - Re-run the rollout ablation (`scripts/ablate_rollout.py`) with the GPU model.
 - Add streaksim and the yeast movies.
+
+## Benchmark results (GPU, `full`)
+
+48 fresh test colonies with 64 simulator restarts each, frames every 4 steps, compared at 512
+bins. Everything was trained on `lattice_v2` on an RTX 4090. Full tables, the `cpu_small`
+cross-check and the findings are in [`docs/benchmark_results.md`](docs/benchmark_results.md).
+Lower is better. The noise floor is 0.004 on the final fraction and 0.2 steps on takeover.
+
+| Method | Final fraction (W1) | Takeover (W1, steps) | Survival (Brier) | Radius drift (cells) | Coverage 80 % | s / case |
+|---|---:|---:|---:|---:|---:|---:|
+| Persistence | 0.326 | 25.2 | 0.362 | 242 | 0.06 | 0.0 |
+| Boundary walk | 0.049 | 6.4 | 0.038 | 41 | 0.53 | 0.1 |
+| Step-by-step flow (PR #2, `flow_v2`) | 0.040 | 1.7 | 0.018 | 36 | 0.67 | 11.3 |
+| Step-by-step + 6 intervals of history | **0.023** | **0.6** | **0.011** | 14 | 0.78 | 11.4 |
+| Whole trajectory (kymograph, 512 bins) | 0.028 | 0.9 | **0.011** | **12** | 0.80 | 2.7 |
+
+- **The whole-trajectory model's CPU weaknesses are gone.** Its fronts are as sharp as the
+  simulator's (1.5 % fractional bins against 1.4 %; 9 % on CPU), and its ensembles are no longer
+  too narrow (coverage 0.80; 0.16 on CPU). On `cpu_small` it has the best final fraction of any
+  method (0.018).
+- **It is still weak on untreated colonies.** Its final fraction there is 0.043, against 0.020 for
+  the history model and 0.028 for the walk. The history model is also closer on most single
+  colonies: on final fraction in 28 of 48, the whole-trajectory model in 15.
+- **History still helps at 2,048 bins.** Six intervals of history instead of the last 2 steps
+  bring the final fraction from 0.040 to 0.023 and the radius drift from 36 to 14 cells. The
+  untreated radius drift from the PR #2 calibration (62 cells here) falls to 7.
+- **The walk is beaten on average, not everywhere.** Every flow model beats it on all four mean
+  scores, but per colony it is still closer than the whole-trajectory model in 22 of 48. It
+  remains best on the radius of untreated colonies, and on sector survival at `cpu_small`'s
+  128 bins.
+
+**Next:**
+- Find out why the whole-trajectory model misses untreated colonies and creates spurious
+  sectors (2.5 times the simulator's rate).
+- Decide how to handle the nearly deterministic ground truth (see `docs/benchmark.md`). Until
+  then, coverage says little on moderate colonies.
+- Generate more colonies (about 1,000). Both models' validation losses levelled off by step 18,000
+  without overfitting, so more data is the likelier gain than longer training.
 
 ## Benchmark results (CPU, `cpu_small`)
 

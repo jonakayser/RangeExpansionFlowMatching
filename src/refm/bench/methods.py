@@ -3,7 +3,9 @@
 ``method.predict(case_input, members, seed)`` returns ``members`` RingTrajectory objects at
 exactly ``case_input.out_times`` (the first time is the start; it holds the given start
 ring). Each method works at its own number of bins; the metrics pool everything to the
-suite's evaluation resolution.
+suite's evaluation resolution, so a method's bin count must be a multiple of it. The two
+baselines run at ``baseline_bins(eval_bins)``: 256 bins, or the evaluation resolution if
+that is larger.
 
 Method specs used by ``scripts/bench_run.py``:
 
@@ -66,11 +68,21 @@ def _subsample(trajs: list[RingTrajectory], times: np.ndarray, label: str) -> li
     return out
 
 
+def baseline_bins(eval_bins: int | None = None, minimum: int = 256) -> int:
+    """Resolution for the baselines: the smallest multiple of ``eval_bins`` that is at least ``minimum``."""
+    if not eval_bins:
+        return minimum
+    return int(eval_bins) * -(-minimum // int(eval_bins))
+
+
 class Persistence:
     """Reference: nothing changes except that every bin keeps advancing at its recent speed."""
 
     label = "persistence"
     n_bins = 256
+
+    def __init__(self, n_bins: int = 256):
+        self.n_bins = n_bins
 
     def predict(self, x: CaseInput, members: int, seed: int = 0) -> list[RingTrajectory]:
         h = x.history_at(self.n_bins)
@@ -91,23 +103,25 @@ class BoundaryWalkMethod:
 
     n_bins = 256
 
-    def __init__(self, params, label: str = "walk"):
+    def __init__(self, params, label: str = "walk", n_bins: int = 256):
         self.params = params
         self.label = label
+        self.n_bins = n_bins
 
     @classmethod
     def fit(cls, dataset_dir: str | Path, n_bins: int = 256, cache: Path | None = None) -> "BoundaryWalkMethod":
+        """Fit α and D on the dataset's training colonies at ``n_bins`` bins, and predict at that resolution."""
         from ..baselines import BoundaryWalk, fit_boundary_walk
         from ..data.format import load_rings
 
         if cache is not None and cache.exists():
-            return cls(BoundaryWalk(**json.loads(cache.read_text())))
+            return cls(BoundaryWalk(**json.loads(cache.read_text())), n_bins=n_bins)
         trajs = [t for t in load_rings(Path(dataset_dir) / "rings_full.h5")[0] if t.meta.get("split") == "train"]
         params = fit_boundary_walk([t.pool(n_bins) for t in trajs])
         if cache is not None:
             cache.parent.mkdir(parents=True, exist_ok=True)
             cache.write_text(json.dumps(params.to_dict()))
-        return cls(params)
+        return cls(params, n_bins=n_bins)
 
     def predict(self, x: CaseInput, members: int, seed: int = 0) -> list[RingTrajectory]:
         from ..baselines import rollout_boundary_walk
@@ -170,15 +184,20 @@ class KymoMethod:
         return _subsample(ens, x.out_times, self.label)
 
 
-def make_method(spec: str, device: str = "auto", euler_steps: int = 20, cache_dir: Path | None = None):
-    """Build a method from a spec string (see module docstring)."""
+def make_method(spec: str, device: str = "auto", euler_steps: int = 20, cache_dir: Path | None = None,
+                eval_bins: int | None = None):
+    """Build a method from a spec string (see module docstring).
+
+    ``eval_bins`` is the suite's evaluation resolution; it sets the baselines' resolution.
+    """
     kind, _, rest = spec.partition(":")
+    n = baseline_bins(eval_bins)
     if kind == "persistence":
-        return Persistence()
+        return Persistence(n_bins=n)
     if kind == "walk":
         data = rest or "data/lattice_v2"
-        cache = (cache_dir / f"walk_{Path(data).name}.json") if cache_dir else None
-        m = BoundaryWalkMethod.fit(data, cache=cache)
+        cache = (cache_dir / f"walk_{Path(data).name}_{n}.json") if cache_dir else None
+        m = BoundaryWalkMethod.fit(data, n_bins=n, cache=cache)
         m.label = f"walk:{Path(data).name}"
         return m
     if kind == "ar":
