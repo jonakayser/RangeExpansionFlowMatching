@@ -17,6 +17,11 @@ Headline metrics (per case; lower is better):
 Supporting diagnostics: W1 over time of resistant fraction, sector count, mean radius,
 roughness and bulge; 80 % interval coverage and rank histogram of the final fraction;
 artefacts (share of fractional bins, sectors appearing from nothing).
+
+``sector_births`` is the rate of resistant sectors that appear with no resistant bin on or next
+to them in the previous frame, per 100 steps and colony. The simulator has its own small rate
+(mutation is off, but thin sectors cross the 50 % threshold), so compare a method with
+``sector_births`` of the reference, not with zero.
 """
 
 from __future__ import annotations
@@ -78,6 +83,21 @@ def _spurious(trajs: list[RingTrajectory]) -> float:
     return float(np.mean(counts))
 
 
+def birth_rate(trajs: list[RingTrajectory], threshold: float = 0.5, tolerance: int = 1) -> float:
+    """Resistant runs with no resistant bin within ``tolerance`` bins in the previous frame, per 100 steps."""
+    rates = []
+    for tr in trajs:
+        b = np.nan_to_num(np.asarray(tr.fraction, float), nan=0.0) > threshold
+        near = b.copy()
+        for d in range(1, tolerance + 1):
+            near |= np.roll(b, d, axis=1) | np.roll(b, -d, axis=1)
+        n = sum(1 for k in range(1, tr.n_frames) for s, length in stats.sector_runs(tr.fraction[k], threshold)
+                if not near[k - 1, np.arange(s, s + length) % tr.n_bins].any())
+        span = float(tr.time[-1] - tr.time[0])
+        rates.append(100.0 * n / span if span > 0 else 0.0)
+    return float(np.mean(rates))
+
+
 def _fractional(trajs: list[RingTrajectory]) -> float:
     f = np.concatenate([tr.fraction[1:].ravel() for tr in trajs])
     return float(np.mean((f > 0.05) & (f < 0.95)))
@@ -110,6 +130,7 @@ def compare(sim: list[RingTrajectory], pred: list[RingTrajectory], onset: int | 
         "survival": p_surv.tolist(),
         "fractional_bins": _fractional(pred),
         "spurious_sectors": _spurious(pred),
+        "sector_births": birth_rate(pred),
     }
     return out
 
@@ -129,12 +150,15 @@ def reference(sim: list[RingTrajectory], onset: int | None) -> dict:
         "survival": _survival(sim).tolist(),
         "fractional_bins": _fractional(sim),
         "spurious_sectors": _spurious(sim),
+        "sector_births": birth_rate(sim),
         "floor": {k: floor[k] for k in HEADLINE},
     }
 
 
-def summarize(per_case: dict[str, dict], cases: dict[str, dict], floors: dict[str, dict]) -> dict:
-    """Mean headline metrics overall and by stratum / treatment, with the matching noise floors."""
+def summarize(per_case: dict[str, dict], cases: dict[str, dict], floors: dict[str, dict],
+              sim_births: dict[str, float] | None = None) -> dict:
+    """Mean headline metrics overall and by stratum / treatment, with the matching noise floors
+    (and the simulator's sector-birth rate, if ``sim_births`` per case is given)."""
     groups = {"all": list(per_case)}
     for cid in per_case:
         c = cases[cid]
@@ -154,5 +178,9 @@ def summarize(per_case: dict[str, dict], cases: dict[str, dict], floors: dict[st
         row["coverage80"] = float(np.nanmean(cov)) if cov else None
         row["fractional_bins"] = float(np.mean([per_case[i]["fractional_bins"] for i in ids]))
         row["spurious_sectors"] = float(np.mean([per_case[i]["spurious_sectors"] for i in ids]))
+        births = [per_case[i].get("sector_births") for i in ids]
+        row["sector_births"] = float(np.mean(births)) if None not in births else None
+        if sim_births is not None:
+            row["sector_births_sim"] = float(np.mean([sim_births[i] for i in ids]))
         out[g] = row
     return out

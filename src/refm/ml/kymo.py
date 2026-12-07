@@ -23,6 +23,23 @@ Sample layout, for a start step t0, ``frames`` future frames ``dt`` steps apart:
 
 The network is a 2D U-Net over (time, angle): circular padding along angle, zero
 padding along time, stride-2 downsampling of both, FiLM conditioning in every block.
+
+Optional attention (each behind its own config flag, all off by default, so the plain
+U-Net and its checkpoints are unchanged):
+
+* ``t_attn``: temporal attention in every U-Net level, for each angle bin along the time
+  axis, so late frames can read early frames at full angular resolution. Rotary position
+  encoding on the frames' step offsets from t0; pre-norm with adaLN modulation from the
+  flow-time embedding and a zero-initialised gate on the residual. With ``t_attn_history``
+  the history rings join as extra keys and values at their (negative) step offsets.
+* ``t_attn_window``: each bin also attends to the +-w neighbouring bins over time.
+* ``a_attn_levels``: axial attention across angle in the coarsest levels, with rotary
+  encoding at whole-number frequencies around the ring, so rotation symmetry is kept.
+* ``hist_film``: control without attention: history features pooled over the ring are
+  added to the FiLM embedding (colony-wide fitness inference only).
+
+New modules are created after all existing ones and start as the identity, so with the
+same seed every variant starts from exactly the plain U-Net's function.
 """
 
 from __future__ import annotations
@@ -70,6 +87,13 @@ class KymoConfig:
     eval_every: int = 500
     threads: int = 4
     device: str = "auto"
+    # attention options (all off by default: the plain U-Net)
+    t_attn: bool = False  # temporal attention per angle bin in every level
+    t_attn_history: bool = True  # history rings as extra keys/values (with t_attn)
+    t_attn_window: int = 0  # also attend to +-w neighbouring bins (with t_attn)
+    a_attn_levels: int = 0  # axial attention across angle in the coarsest n levels
+    hist_film: bool = False  # control: ring-pooled history features into the FiLM embedding
+    attn_head_dim: int = 16
 
     @property
     def cond_channels(self) -> int:
@@ -190,11 +214,180 @@ class ResBlock2d(nn.Module):
         return h + self.skip(x)
 
 
+# ----------------------------------------------------------------- attention
+def _rope(x: torch.Tensor, ang: torch.Tensor) -> torch.Tensor:
+    """Rotary encoding: rotate consecutive pairs of the last dimension of ``x`` by ``ang`` (..., L, d/2).
+
+    Done as one complex multiplication, several times faster on CPU than the real form."""
+    xc = torch.view_as_complex(x.float().reshape(*x.shape[:-1], -1, 2).contiguous())
+    rot = torch.polar(torch.ones_like(ang, dtype=torch.float32), ang.float())
+    return torch.view_as_real(xc * rot).flatten(-2).to(x.dtype)
+
+
+def time_freqs(head_dim: int) -> torch.Tensor:
+    """Rotary frequencies along time, in radians per step: wavelengths from 4 to 1,024 steps."""
+    n = head_dim // 2
+    wavelength = 4.0 * 256.0 ** (torch.arange(n, dtype=torch.float32) / max(1, n - 1))
+    return 2 * math.pi / wavelength
+
+
+class AdaNorm(nn.Module):
+    """Pre-norm with scale, shift and residual gate from the (flow time + globals) embedding, all zero at init."""
+
+    def __init__(self, ch: int, emb_dim: int):
+        super().__init__()
+        self.norm = nn.LayerNorm(ch, elementwise_affine=False)
+        self.mod = nn.Linear(emb_dim, 3 * ch)
+        nn.init.zeros_(self.mod.weight)
+        nn.init.zeros_(self.mod.bias)
+
+    def forward(self, x: torch.Tensor, emb: torch.Tensor):
+        """``x`` (B, ..., C) -> modulated norm(x) and gate, both broadcastable to ``x``."""
+        shape = (x.shape[0],) + (1,) * (x.dim() - 2) + (x.shape[-1],)
+        scale, shift, gate = (z.reshape(shape) for z in self.mod(emb).chunk(3, dim=-1))
+        return self.norm(x) * (1 + scale) + shift, gate
+
+
+class TimeAttention(nn.Module):
+    """Attention along time, separately for every angle bin (optionally also over +-``window`` neighbours).
+
+    Queries are the frames at this level; keys and values are the same frames plus, if given,
+    history tokens. Positions are step offsets from t0, encoded with rotary embeddings, so
+    only the time difference between two frames matters.
+    """
+
+    def __init__(self, ch: int, emb_dim: int, head_dim: int = 16, window: int = 0, hist_dim: int = 0):
+        super().__init__()
+        self.heads = max(1, ch // head_dim)
+        self.hd = ch // self.heads
+        if self.hd % 2:
+            raise ValueError("attention head size must be even")
+        self.ada = AdaNorm(ch, emb_dim)
+        self.qkv = nn.Linear(ch, 3 * ch)
+        self.proj = nn.Linear(ch, ch)
+        self.window = int(window)
+        if self.window:
+            self.angle_bias = nn.Parameter(torch.zeros(self.heads, 2 * self.window + 1))
+        if hist_dim:
+            self.hnorm = nn.LayerNorm(hist_dim)
+            self.hkv = nn.Linear(hist_dim, 2 * ch)
+        self.register_buffer("freqs", time_freqs(self.hd), persistent=False)
+
+    def forward(self, h, emb, pos, hist=None, hpos=None):
+        """``h`` (B, C, T, N); ``pos`` (T,) steps; ``hist`` (B, Hn, N, D) tokens at ``hpos`` (Hn,) steps."""
+        B, C, T, N = h.shape
+        xn, gate = self.ada(h.permute(0, 3, 2, 1), emb)  # B, N, T, C
+        q, k, v = self.qkv(xn).reshape(B, N, T, 3, self.heads, self.hd).permute(3, 0, 1, 4, 2, 5)  # B, N, heads, T, hd
+        ang = pos.to(h.dtype)[:, None] * self.freqs
+        q, k = _rope(q, ang), _rope(k, ang)
+        if hist is not None:
+            hk, hv = self.hkv(self.hnorm(hist)).reshape(B, -1, N, 2, self.heads, self.hd).permute(3, 0, 2, 4, 1, 5)
+            hk = _rope(hk, hpos.to(h.dtype)[:, None] * self.freqs)
+            k, v = torch.cat([k, hk], dim=3), torch.cat([v, hv], dim=3)
+        if self.window:
+            # keys and values of the +-w neighbouring bins (circular). The learned bias per angular
+            # offset enters through two extra dimensions (query 1, key bias), so the fused attention
+            # kernel can be used instead of an explicit mask; values get zeros there.
+            w, S = self.window, k.shape[3]
+            pad = k.new_zeros(B, N, self.heads, S, 2)
+            k, v = torch.cat([k, pad], dim=-1), torch.cat([v, pad], dim=-1)
+            q = torch.cat([q, F.pad(torch.ones_like(q[..., :1]), (0, 1))], dim=-1)
+
+            def neighbours(z):  # (B, N, heads, S, d) -> (B, N, heads, 2w + 1, S, d)
+                zp = torch.cat([z[:, -w:], z, z[:, :w]], dim=1)
+                return torch.stack([zp[:, o:o + N] for o in range(2 * w + 1)], dim=3)
+
+            kb = F.pad(self.angle_bias[:, :, None, None] * self.hd ** 0.5, (self.hd, 1))  # heads, 2w + 1, 1, hd + 2
+            k, v = (neighbours(k) + kb).flatten(3, 4), neighbours(v).flatten(3, 4)
+        d = q.shape[-1]
+        out = F.scaled_dot_product_attention(q.reshape(B * N, self.heads, T, d), k.reshape(B * N, self.heads, -1, d),
+                                             v.reshape(B * N, self.heads, -1, d), scale=self.hd ** -0.5)
+        out = out[..., :self.hd].reshape(B, N, self.heads, T, self.hd).transpose(2, 3).reshape(B, N, T, C)
+        return h + (gate * self.proj(out)).permute(0, 3, 2, 1)
+
+
+class AngleAttention(nn.Module):
+    """Attention across all angle bins of each time row; rotary encoding at whole-number frequencies
+    around the ring, so it depends only on the angular distance and wraps around."""
+
+    def __init__(self, ch: int, emb_dim: int, head_dim: int = 16):
+        super().__init__()
+        self.heads = max(1, ch // head_dim)
+        self.hd = ch // self.heads
+        if self.hd % 2:
+            raise ValueError("attention head size must be even")
+        self.ada = AdaNorm(ch, emb_dim)
+        self.qkv = nn.Linear(ch, 3 * ch)
+        self.proj = nn.Linear(ch, ch)
+        self.register_buffer("harmonics", torch.arange(1, self.hd // 2 + 1, dtype=torch.float32), persistent=False)
+
+    def forward(self, h, emb):
+        B, C, T, N = h.shape
+        xn, gate = self.ada(h.permute(0, 2, 3, 1), emb)  # B, T, N, C
+        q, k, v = self.qkv(xn).reshape(B, T, N, 3, self.heads, self.hd).permute(3, 0, 1, 4, 2, 5)  # B, T, heads, N, hd
+        ang = (2 * math.pi / N) * torch.arange(N, device=h.device, dtype=h.dtype)[:, None] * self.harmonics
+        q, k = _rope(q, ang), _rope(k, ang)
+        out = F.scaled_dot_product_attention(*(z.reshape(B * T, self.heads, N, self.hd) for z in (q, k, v)))
+        out = out.reshape(B, T, self.heads, N, self.hd).transpose(2, 3).reshape(B, T, N, C)
+        return h + (gate * self.proj(out)).permute(0, 3, 1, 2)
+
+
+class HistoryTokens(nn.Module):
+    """The history rings at t0 - h dt (h = 0..H) as attention tokens per angle bin.
+
+    Features per ring and bin: 2 f - 1, the growth into that ring (none for the oldest), the
+    front shape (current ring only) and two flags; read from the condition channels, then
+    a circular convolution over angle mixes neighbouring bins.
+    """
+
+    def __init__(self, history: int, dim: int = 32, k: int = 5):
+        super().__init__()
+        self.history, self.k = history, k
+        self.conv1 = nn.Conv1d(5, dim, k)
+        self.conv2 = nn.Conv1d(dim, dim, 1)
+
+    def features(self, cond: torch.Tensor) -> torch.Tensor:
+        c, H = cond[:, :, 0, :], self.history  # ring channels are constant along time
+        zero = torch.zeros_like(c[:, 0])
+        rows = []
+        for h in range(H + 1):
+            f = c[:, 0] if h == 0 else c[:, 2 + H + h - 1]
+            g = c[:, 2 + h] if h < H else zero
+            shape = c[:, 1] if h == 0 else zero
+            rows.append(torch.stack([f, g, shape, zero + float(h == 0), zero + float(h < H)], dim=1))
+        return torch.stack(rows, dim=1)  # B, H + 1, 5, N
+
+    def forward(self, cond: torch.Tensor) -> torch.Tensor:
+        x = self.features(cond)
+        B, Hn, _, N = x.shape
+        x = x.flatten(0, 1)
+        p = self.k - 1
+        x = self.conv2(F.silu(self.conv1(F.pad(x, (p // 2, p - p // 2), mode="circular"))))
+        return x.reshape(B, Hn, -1, N).transpose(2, 3)  # B, H + 1, N, dim
+
+
+class HistoryPool(nn.Module):
+    """Control: per-bin history features averaged over the ring, added to the FiLM embedding (zero at init)."""
+
+    def __init__(self, cin: int, emb_dim: int, hidden: int = 64):
+        super().__init__()
+        self.cin = cin
+        self.net = nn.Sequential(nn.Conv1d(cin, hidden, 1), nn.SiLU(), nn.Conv1d(hidden, hidden, 1), nn.SiLU())
+        self.out = nn.Linear(hidden, emb_dim)
+        nn.init.zeros_(self.out.weight)
+        nn.init.zeros_(self.out.bias)
+
+    def forward(self, cond: torch.Tensor) -> torch.Tensor:
+        return self.out(self.net(cond[:, :self.cin, 0, :]).mean(-1))
+
+
 class KymoUNet(nn.Module):
     """v(x_t, t | cond, globals): (B, 2, F, N) -> (B, 2, F, N)."""
 
     def __init__(self, cond_ch: int, glob_dim: int = 3, width: int = 32, mults=(1, 2, 2, 4), emb_dim: int = 128,
-                 k=(3, 5)):
+                 k=(3, 5), *, frames: int = 16, history: int = 3, dt: int = 8, t_attn: bool = False,
+                 t_attn_history: bool = True, t_attn_window: int = 0, a_attn_levels: int = 0, hist_film: bool = False,
+                 attn_head_dim: int = 16):
         super().__init__()
         self.emb_dim = emb_dim
         self.emb = nn.Sequential(nn.Linear(emb_dim + glob_dim, emb_dim), nn.SiLU(), nn.Linear(emb_dim, emb_dim))
@@ -216,20 +409,78 @@ class KymoUNet(nn.Module):
                 self.upsample.append(nn.Upsample(scale_factor=2, mode="nearest"))
         self.out = nn.Sequential(nn.GroupNorm(8, c), nn.SiLU(), CircConv2d(c, 2, k))
         self.levels = len(chans)
+        # optional attention: created after the plain U-Net, so its initialisation is unchanged
+        self.history, self.dt = history, dt
+        self.hist_tokens = self.t_attn = self.a_attn = self.hist_pool = None
+        if t_attn:
+            # only levels with at least 4 time rows: with 2 rows one convolution already sees every frame
+            t_levels = [i for i in range(self.levels) if frames >> i >= 4]
+            hist_dim = 32 if t_attn_history else 0
+            if hist_dim:
+                self.hist_tokens = HistoryTokens(history, hist_dim, k[1])
+            self.t_attn = nn.ModuleDict()
+            for i in t_levels:
+                self.t_attn[f"down{i}"] = TimeAttention(chans[i], emb_dim, attn_head_dim, t_attn_window, hist_dim)
+            if self.levels - 1 in t_levels:
+                self.t_attn["mid"] = TimeAttention(chans[-1], emb_dim, attn_head_dim, t_attn_window, hist_dim)
+            for i in t_levels:
+                self.t_attn[f"up{i}"] = TimeAttention(chans[i], emb_dim, attn_head_dim, t_attn_window, hist_dim)
+        if a_attn_levels:
+            if not 0 < a_attn_levels <= self.levels:
+                raise ValueError(f"a_attn_levels must be between 1 and {self.levels}")
+            self.a_attn = nn.ModuleDict()
+            for i in range(self.levels - a_attn_levels, self.levels):
+                self.a_attn[f"down{i}"] = AngleAttention(chans[i], emb_dim, attn_head_dim)
+            self.a_attn["mid"] = AngleAttention(chans[-1], emb_dim, attn_head_dim)
+            for i in range(self.levels - a_attn_levels, self.levels):
+                self.a_attn[f"up{i}"] = AngleAttention(chans[i], emb_dim, attn_head_dim)
+        if hist_film:
+            self.hist_pool = HistoryPool(2 + 2 * history, emb_dim)
 
-    def forward(self, x, t, cond, glob):
+    def _attend(self, name: str, level: int, h, emb, ctx):
+        if self.t_attn is not None and name in self.t_attn:
+            pos, hist, hpos = ctx
+            hist_l = None
+            if hist is not None:
+                B, Hn, N, D = hist.shape
+                hist_l = hist.reshape(B, Hn, h.shape[-1], N // h.shape[-1], D).mean(3)
+            h = self.t_attn[name](h, emb, pos[level], hist_l, hpos)
+        if self.a_attn is not None and name in self.a_attn:
+            h = self.a_attn[name](h, emb)
+        return h
+
+    def forward(self, x, t, cond, glob, frame_steps: torch.Tensor | None = None):
+        """``frame_steps`` (F,): steps from t0 to each future frame, for the temporal attention
+        (default ``dt`` * 1..F). Ignored by the plain U-Net."""
         emb = self.emb(torch.cat([time_embedding(t, self.emb_dim), glob], dim=1))
+        if self.hist_pool is not None:
+            emb = emb + self.hist_pool(cond)
+        ctx = None
+        if self.t_attn is not None:
+            Fr = x.shape[2]
+            if frame_steps is None:
+                frame_steps = self.dt * torch.arange(1, Fr + 1, device=x.device, dtype=x.dtype)
+            pos = [frame_steps.reshape(Fr >> i, 1 << i).mean(1) for i in range(self.levels)]  # merged frames: mean
+            hist = self.hist_tokens(cond) if self.hist_tokens is not None else None
+            hpos = -self.dt * torch.arange(self.history + 1, device=x.device, dtype=x.dtype)
+            ctx = (pos, hist, hpos)
         h = self.inp(torch.cat([x, cond], dim=1))
         skips = []
         for i, (b1, b2) in enumerate(self.down):
             h = b2(b1(h, emb), emb)
+            if ctx is not None or self.a_attn is not None:
+                h = self._attend(f"down{i}", i, h, emb, ctx)
             skips.append(h)
             if i < self.levels - 1:
                 h = self.pool[i](h)
-        for b in self.mid:
-            h = b(h, emb)
+        h = self.mid[0](h, emb)
+        if ctx is not None or self.a_attn is not None:
+            h = self._attend("mid", self.levels - 1, h, emb, ctx)
+        h = self.mid[1](h, emb)
         for j, (b1, b2) in enumerate(self.up):
             h = b2(b1(torch.cat([h, skips.pop()], dim=1), emb), emb)
+            if ctx is not None or self.a_attn is not None:
+                h = self._attend(f"up{self.levels - 1 - j}", self.levels - 1 - j, h, emb, ctx)
             if j < self.levels - 1:
                 h = self.upsample[j](h)
         return self.out(h)
@@ -239,7 +490,10 @@ def build_kymo(cfg: KymoConfig) -> KymoUNet:
     if cfg.frames % 2 ** (len(cfg.mults) - 1) or cfg.n_bins % 2 ** (len(cfg.mults) - 1):
         raise ValueError("frames and n_bins must be divisible by 2^(levels - 1)")
     return KymoUNet(cfg.cond_channels, width=cfg.width, mults=tuple(cfg.mults), emb_dim=cfg.emb_dim,
-                    k=(cfg.kernel_t, cfg.kernel_a))
+                    k=(cfg.kernel_t, cfg.kernel_a), frames=cfg.frames, history=cfg.history, dt=cfg.dt,
+                    t_attn=cfg.t_attn,
+                    t_attn_history=cfg.t_attn_history, t_attn_window=cfg.t_attn_window,
+                    a_attn_levels=cfg.a_attn_levels, hist_film=cfg.hist_film, attn_head_dim=cfg.attn_head_dim)
 
 
 def masked_cfm_loss(model, cond, x1, glob, mask, t_mode="logit_normal", gen=None):

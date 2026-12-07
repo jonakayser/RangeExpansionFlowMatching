@@ -7,7 +7,8 @@ import pytest
 from refm.baselines import BoundaryWalk
 from refm.bench.build import build_suite, load_case
 from refm.bench.methods import BoundaryWalkMethod, CaseInput, Persistence, baseline_bins, make_method
-from refm.bench.metrics import HEADLINE, compare
+from refm.bench.metrics import HEADLINE, birth_rate, compare
+from refm.data import RingTrajectory
 from refm.bench.run import report, run_method
 from refm.bench.suites import get_suite
 
@@ -57,14 +58,45 @@ def test_compare_of_simulator_with_itself_is_small(tiny):
     assert res["final_fraction_w1"] == 0 and res["radius_drift"] == 0 and res["takeover_w1"] == 0
 
 
+def _ring_traj(f, dt=10.0):
+    return RingTrajectory(fraction=f, radius=np.ones_like(f), time=dt * np.arange(len(f)),
+                          treatment_on=np.zeros(len(f), bool))
+
+
+def test_sector_birth_rate():
+    """A birth is a resistant run with no resistant bin on or next to it in the previous frame."""
+    f = np.zeros((4, 16))
+    f[0, 2:5] = 1
+    f[1, 3:6] = 1  # moved by one bin: not a birth
+    f[2, 3:6], f[2, 10:12] = 1, 1  # 10-11 from nothing: a birth
+    f[3, 2:5], f[3, 12:14] = 1, 1  # 12-13 touches 11: not a birth
+    assert birth_rate([_ring_traj(f)]) == pytest.approx(100 / 30)  # one birth in 30 steps
+    g = np.zeros((2, 16))
+    g[0, 1], g[1, [15, 0]] = 1, 1  # next to bin 1 across bin 0: not a birth
+    assert birth_rate([_ring_traj(g)]) == 0
+    g[1] = 0
+    g[1, 3] = 0.6  # one empty bin between: a birth (and the 50 % threshold applies)
+    assert birth_rate([_ring_traj(g, dt=4.0)]) == pytest.approx(25.0)
+    g[1, 3] = 0.4
+    assert birth_rate([_ring_traj(g, dt=4.0)]) == 0
+
+
 def test_run_reference_methods_and_report(tiny, tmp_path):
     out = tmp_path / "results"
     for m in (Persistence(), BoundaryWalkMethod(BoundaryWalk(alpha=0.8, diffusion=5.0))):
         m.n_bins = 64
         r = run_method(m, tiny, out, log=lambda s: None)
         assert set(HEADLINE) <= set(r["cases"]["c00"]) and r["summary"]["all"]["n"] == 3
+        assert r["summary"]["all"]["sector_births"] >= 0 and r["summary"]["all"]["sector_births_sim"] >= 0
     text = report(out)
-    assert "noise floor" in text and "persistence" in text and "walk" in text
+    assert "noise floor" in text and "persistence" in text and "walk" in text and "Sector births" in text
+    # a reference cache from before the birth metric gets it added
+    ref_path = out / "reference.json"
+    ref = json.loads(ref_path.read_text())
+    births = ref["cases"]["c00"].pop("sector_births")
+    ref_path.write_text(json.dumps(ref))
+    run_method(Persistence(n_bins=64), tiny, out, log=lambda s: None)
+    assert json.loads(ref_path.read_text())["cases"]["c00"]["sector_births"] == pytest.approx(births)
     assert json.loads((out / "summary.json").read_text())["methods"]
 
 

@@ -52,7 +52,13 @@ every table.
 - W1 distances over time for resistant fraction, sector count, radius, roughness and bulge;
 - 80 % interval coverage and rank histogram of the final fraction;
 - the share of fractional bins;
-- sectors appearing from nothing;
+- sectors appearing from nothing: `spurious_sectors`, the number per frame of sectors with no
+  ancestor at the start;
+- sector births (`sector_births`, also in the report): resistant sectors that appear with no
+  resistant bin on or next to them in the previous frame, per 100 steps and colony. Mutation
+  is switched off in these simulations, so in the simulator these are thin sectors crossing
+  the 50 % threshold. Its rate is in `reference.json` and in the report's first row, and a
+  method's rate is shown as a multiple of it;
 - prediction time per case.
 
 ## Methods

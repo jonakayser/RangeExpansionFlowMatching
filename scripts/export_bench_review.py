@@ -2,6 +2,8 @@
 """Collect benchmark results, training curves and example kymographs into one JSON for the review page.
 
     python scripts/export_bench_review.py --suite cpu_small --runs runs/ar_v2 runs/ar_hist_v2 runs/kymo_v2 --out bench_review.json
+
+``--methods`` keeps only the listed method labels (default: every result of the suite).
 """
 
 from __future__ import annotations
@@ -42,6 +44,7 @@ def main() -> None:
     ap.add_argument("--bench-dir", default="data/bench")
     ap.add_argument("--results", default="results/bench")
     ap.add_argument("--runs", nargs="*", default=[], help="model directories whose training curves to include")
+    ap.add_argument("--methods", nargs="*", default=None, help="method labels to include (default: all)")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
@@ -52,7 +55,10 @@ def main() -> None:
     results = {}
     for p in sorted(res_dir.glob("*/result.json")):
         r = json.loads(p.read_text())
-        results[r["method"]] = (r, p.parent)
+        if args.methods is None or r["method"] in args.methods:
+            results[r["method"]] = (r, p.parent)
+    if args.methods is not None and set(args.methods) - set(results):
+        raise SystemExit(f"no results for {sorted(set(args.methods) - set(results))} in {res_dir}")
     suite = manifest["suite"]
     n_eval = suite["eval_bins"]
     keep = ("resistant_fraction", "sector_count", "mean_radius")
@@ -60,7 +66,7 @@ def main() -> None:
     for c in suite["cases"]:
         cid = c["case_id"]
         rc = ref[cid]
-        entry = {"info": c, "time": rc["time"], "floor": rc["floor"],
+        entry = {"info": c, "time": rc["time"], "floor": rc["floor"], "sector_births": rc.get("sector_births"),
                  "ref": {k: {q: rc[q][k] for q in ("mean_series", "q10_series", "q90_series")} for k in keep},
                  "ref_survival": rc["survival"], "methods": {}, "kymos": {}}
         _, sims = load_case(bench, cid)
@@ -70,6 +76,7 @@ def main() -> None:
             entry["methods"][label] = {
                 **{m: rcase[m] for m in ("final_fraction_w1", "takeover_w1", "survival_brier", "radius_drift",
                                          "radius_bias", "coverage80_final_fraction", "fractional_bins")},
+                "sector_births": rcase.get("sector_births"),
                 "series": {k: {q: rcase[q][k] for q in ("mean_series", "q10_series", "q90_series")} for k in keep},
                 "survival": rcase["survival"],
             }
