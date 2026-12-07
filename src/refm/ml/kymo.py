@@ -351,8 +351,14 @@ def load_kymo(model_dir, device: str = "cpu") -> tuple[KymoUNet, KymoConfig]:
 # ------------------------------------------------------------------- sampling
 @torch.no_grad()
 def sample_kymo(model, cfg: KymoConfig, history: RingTrajectory, t0: float, plan: np.ndarray, members: int, *,
-                n_steps: int = 20, seed: int = 0, snap: float = 0.02, enc: Encoding | None = None) -> list[RingTrajectory]:
-    """``members`` futures of the colony whose rings (at ``cfg.n_bins``) up to ``t0`` are in ``history``."""
+                n_steps: int = 20, seed: int = 0, snap: float = 0.02, enc: Encoding | None = None,
+                return_path: bool = False):
+    """``members`` futures of the colony whose rings (at ``cfg.n_bins``) up to ``t0`` are in ``history``.
+
+    With ``return_path`` the raw states along the flow are returned as well:
+    ``(futures, path)`` with ``path`` of shape (n_steps + 1, members, 2, frames, N), from the
+    noise at flow time 0 to the sample at flow time 1 (for visualising the denoising).
+    """
     enc = enc or Encoding()
     dev = next(model.parameters()).device
     idx = []
@@ -369,8 +375,11 @@ def sample_kymo(model, cfg: KymoConfig, history: RingTrajectory, t0: float, plan
     gen = torch.Generator(device=dev).manual_seed(seed)
     x = torch.randn((members, 2, cfg.frames, history.n_bins), generator=gen, device=dev)
     ts = torch.linspace(0, 1, n_steps + 1).tolist()
+    path = [x.cpu().numpy()] if return_path else None
     for i in range(n_steps):
         x = x + (ts[i + 1] - ts[i]) * model(x, torch.full((members,), ts[i], device=dev), cond_t, glob_t)
+        if return_path:
+            path.append(x.cpu().numpy())
     x = x.cpu().numpy()
     f = np.clip((x[:, 0] + 1) / 2, 0, 1)
     if snap > 0:
@@ -387,7 +396,7 @@ def sample_kymo(model, cfg: KymoConfig, history: RingTrajectory, t0: float, plan
         out.append(RingTrajectory(fraction=fr, radius=rr, time=times,
                                   treatment_on=plan[np.clip(times.astype(int), 0, len(plan) - 1)].astype(bool),
                                   meta={"source": "kymo_model", "member": m}))
-    return out
+    return (out, np.stack(path)) if return_path else out
 
 
 __all__ = ["KymoConfig", "KymoDataset", "KymoUNet", "build_kymo", "load_kymo", "sample_kymo", "train_kymo"]
