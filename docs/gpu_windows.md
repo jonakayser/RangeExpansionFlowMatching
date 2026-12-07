@@ -198,7 +198,7 @@ python scripts/export_denoising.py --model runs/kymo_v2_gpu --suite full --cases
 ```
 
 Pick cases from `data/bench/full/manifest.json`. At 512 bins × 32 frames the JSON is about
-16 times larger than the CPU one, so export fewer states with `--every 4`.
+8 times larger than the CPU one, so export fewer states with `--every 4`.
 
 ## Tips for remote desktop
 
