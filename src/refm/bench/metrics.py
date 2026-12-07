@@ -155,19 +155,24 @@ def reference(sim: list[RingTrajectory], onset: int | None) -> dict:
     }
 
 
+def case_groups(cases: dict[str, dict], ids=None) -> dict[str, list[str]]:
+    """Case ids by group: all, fitness stratum, treated / untreated, resistance favoured / costly."""
+    ids = list(cases if ids is None else ids)
+    groups = {"all": ids}
+    for cid in ids:
+        c = cases[cid]
+        groups.setdefault(c["stratum"], []).append(cid)
+        groups.setdefault("treated" if c["onset"] is not None else "untreated", []).append(cid)
+        groups.setdefault("resistant favoured" if c["fitness"] < 0 else "resistant costly", []).append(cid)
+    return groups
+
+
 def summarize(per_case: dict[str, dict], cases: dict[str, dict], floors: dict[str, dict],
               sim_births: dict[str, float] | None = None) -> dict:
     """Mean headline metrics overall and by stratum / treatment, with the matching noise floors
     (and the simulator's sector-birth rate, if ``sim_births`` per case is given)."""
-    groups = {"all": list(per_case)}
-    for cid in per_case:
-        c = cases[cid]
-        groups.setdefault(c["stratum"], []).append(cid)
-        groups.setdefault("treated" if c["onset"] is not None else "untreated", []).append(cid)
-        sign = "resistant favoured" if c["fitness"] < 0 else "resistant costly"
-        groups.setdefault(sign, []).append(cid)
     out = {}
-    for g, ids in groups.items():
+    for g, ids in case_groups(cases, per_case).items():
         row = {"n": len(ids)}
         for m in HEADLINE:
             vals = [per_case[i][m] for i in ids if per_case[i][m] is not None]

@@ -4,6 +4,7 @@
     python scripts/export_bench_review.py --suite cpu_small --runs runs/ar_v2 runs/ar_hist_v2 runs/kymo_v2 --out bench_review.json
 
 ``--methods`` keeps only the listed method labels (default: every result of the suite).
+``--compare`` adds a paired comparison written by ``bench_compare.py``.
 """
 
 from __future__ import annotations
@@ -45,6 +46,7 @@ def main() -> None:
     ap.add_argument("--results", default="results/bench")
     ap.add_argument("--runs", nargs="*", default=[], help="model directories whose training curves to include")
     ap.add_argument("--methods", nargs="*", default=None, help="method labels to include (default: all)")
+    ap.add_argument("--compare", default=None, help="JSON written by bench_compare.py, shown as a paired table")
     ap.add_argument("--out", required=True)
     args = ap.parse_args()
 
@@ -99,6 +101,8 @@ def main() -> None:
                                "native_bins": r["native_bins"], "members": r["members"]}
                        for label, (r, _) in results.items()},
            "cases": cases, "training": training}
+    if args.compare:
+        out["compare"] = json.loads(Path(args.compare).read_text())
     Path(args.out).write_text(json.dumps(clean(out), separators=(",", ":"), allow_nan=False))
     print(f"wrote {args.out} ({Path(args.out).stat().st_size / 1e6:.2f} MB); methods {list(results)}")
 

@@ -88,7 +88,7 @@ def run_method(method, suite_dir: str | Path, out_dir: str | Path, *, members: i
     floors = {cid: ref[cid]["floor"] for cid in cases}
     result = {
         "method": method.label, "suite": suite["name"], "suite_checksum": manifest["suite_checksum"],
-        "members": members, "eval_bins": n_eval, "native_bins": getattr(method, "n_bins", None),
+        "members": members, "seed": seed, "eval_bins": n_eval, "native_bins": getattr(method, "n_bins", None),
         "seconds_per_case": float(np.mean(list(timing.values()))), "timing": timing,
         "summary": summarize(per_case, cases, floors, {cid: ref[cid]["sector_births"] for cid in cases}),
         "cases": per_case,

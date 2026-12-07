@@ -100,6 +100,38 @@ def test_run_reference_methods_and_report(tiny, tmp_path):
     assert json.loads((out / "summary.json").read_text())["methods"]
 
 
+def test_paired_differences():
+    from refm.bench.compare import paired
+
+    base = {f"c{i}": {"m": 1.0} for i in range(6)}
+    other = {f"c{i}": {"m": 0.9 if i < 4 else 1.2 if i == 5 else 1.0} for i in range(6)}
+    p = paired(base, other, list(base), "m")
+    assert p["diff"] == pytest.approx((4 * -0.1 + 0.2) / 6)
+    assert (p["better"], p["worse"], p["n"]) == (4, 1, 6) and p["lo"] <= p["diff"] <= p["hi"]
+    base["c0"]["m"] = None  # cases without the metric are left out
+    assert paired(base, other, list(base), "m")["n"] == 5 and paired(base, other, ["c0"], "m") is None
+
+
+def test_compare_methods_with_a_repeat_of_the_baseline(tiny, tmp_path):
+    from refm.bench.compare import compare_methods, compare_report
+
+    out, rep = tmp_path / "a", tmp_path / "b"
+    walk = BoundaryWalkMethod(BoundaryWalk(alpha=0.8, diffusion=5.0))
+    walk.n_bins = 64
+    res = {m.label: run_method(m, tiny, out, log=lambda s: None) for m in (Persistence(n_bins=64), walk)}
+    run_method(walk, tiny, rep, seed=1, log=lambda s: None)
+    comp = compare_methods(tiny, out, walk.label, ["persistence"], repeat_dir=rep)
+    assert comp["groups"]["all"] == 3 and comp["repeat_seed"] == 1
+    d = comp["methods"]["persistence"]["all"]["final_fraction_w1"]
+    assert d["n"] == 3 and d["diff"] == pytest.approx(res["persistence"]["summary"]["all"]["final_fraction_w1"]
+                                                      - res[walk.label]["summary"]["all"]["final_fraction_w1"])
+    births = comp["methods"]["persistence"]["all"]["births_error"]
+    assert births is not None and births["n"] == 3
+    assert "baseline again, sampling seed 1" in compare_report(comp, ["all"])
+    with pytest.raises(ValueError, match="same sampling seed"):
+        compare_methods(tiny, out, walk.label, ["persistence"], repeat_dir=out)
+
+
 def test_baselines_run_at_a_multiple_of_the_evaluation_resolution(tmp_path):
     assert [baseline_bins(n) for n in (None, 32, 128, 256, 512, 96)] == [256, 256, 256, 256, 512, 288]
     assert make_method("persistence", eval_bins=128).n_bins == 256
@@ -140,9 +172,12 @@ def test_export_for_review_page(tiny, tmp_path):
     m.n_bins = 64
     run_method(m, tiny, results / "tiny", log=lambda s: None)
     out = tmp_path / "bench_review.json"
+    (tmp_path / "compare.json").write_text(json.dumps({"baseline": "persistence"}))
     subprocess.run([sys.executable, str(root / "scripts/export_bench_review.py"), "--suite", "tiny",
-                    "--bench-dir", str(tiny.parent), "--results", str(results), "--out", str(out)],
+                    "--bench-dir", str(tiny.parent), "--results", str(results), "--out", str(out),
+                    "--compare", str(tmp_path / "compare.json")],
                    check=True, capture_output=True)
     d = json.loads(out.read_text())  # strict JSON
+    assert d["compare"]["baseline"] == "persistence"
     assert d["suite"]["name"] == "tiny" and set(d["cases"]) == {"c00", "c01", "c02"}
     assert "persistence" in d["cases"]["c00"]["kymos"] and d["cases"]["c00"]["kymos"]["simulator"]

@@ -100,6 +100,23 @@ Results go to `results/bench/<suite>/<method>/result.json`. The comparison is wr
 `results/bench/<suite>/report.md` and `summary.json`. Add `--device cuda` to `bench_run.py`
 on a GPU machine, and use `--suite full` there.
 
+4. To test whether a variant of a model is better than the model it changes, compare the two case
+   by case. The first command scores the baseline again with another sampling seed:
+
+   ```
+   python scripts/bench_run.py --suite cpu_small --seed 1 --out results/bench_seed1 --method kymo:runs/kymo6k_base
+   python scripts/bench_compare.py --suite cpu_small --baseline kymo:kymo6k_base --method kymo:kymo6k_time --repeat results/bench_seed1
+   ```
+
+   For every case group and headline metric, this prints:
+   - the mean difference from the baseline;
+   - a 90 % bootstrap interval over cases;
+   - how many cases got better or worse.
+
+   Sector births count as the distance to the simulator's rate. The re-scored baseline shows how
+   far a score moves from sampling alone, so a difference of that size is noise. Differences
+   between training seeds would need a second trained model.
+
 ## Known limitation: the ground truth conditions on the exact lattice
 
 The simulator restarts all begin from the same *lattice* state: every cell in place. Methods only
