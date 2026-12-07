@@ -85,8 +85,10 @@ src/refm/
   ml/data.py       training pairs and encoding (state, growth, treatment conditioning)
   ml/model.py      circular 1D U-Net with FiLM conditioning
   ml/flow.py       flow-matching training, Euler sampler, ensemble rollouts (optional history)
-  ml/kymo.py       whole-trajectory (kymograph) flow model: 2D U-Net over time x angle
-  bench/           benchmark suites, ground-truth builder, methods, metrics, runner
+  ml/kymo.py       whole-trajectory (kymograph) flow model: 2D U-Net over time x angle,
+                   optional attention along time and across angle
+  bench/           benchmark suites, ground-truth builder, methods, metrics, runner,
+                   paired comparison of a variant with its baseline
   viz.py           overview figure for one trajectory
 scripts/
   generate_eden_rings.py          build an HDF5 ring dataset from the minimal Eden model
@@ -101,6 +103,7 @@ scripts/
   train_kymo.py                   train the whole-trajectory model
   bench_build.py                  build a benchmark suite (simulator restarts)
   bench_run.py, bench_report.py   run methods on a suite, compare them
+  bench_compare.py                compare a variant with a baseline case by case
   export_bench_review.py          benchmark JSON for the review page
 tests/
 ```
