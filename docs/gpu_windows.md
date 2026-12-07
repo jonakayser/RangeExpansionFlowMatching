@@ -187,6 +187,19 @@ page:
 python scripts/export_bench_review.py --suite full --runs runs/kymo_v2_gpu runs/ar_hist_v2_gpu runs/flow_v2 --out bench_review_full.json
 ```
 
+### Watching the whole-trajectory model denoise
+
+A video of noise turning into predicted futures (needs `ffmpeg` on the PATH), and the data for
+the "From noise to prediction" tab of the review page:
+
+```
+python scripts/render_denoising_video.py --model runs/kymo_v2_gpu --suite full --cases c00 c04 c02 --out outputs/denoising_gpu.mp4
+python scripts/export_denoising.py --model runs/kymo_v2_gpu --suite full --cases c00 c04 c02 --out denoising_gpu.json
+```
+
+Pick cases from `data/bench/full/manifest.json`. At 512 bins × 32 frames the JSON is about
+8 times larger than the CPU one, so export fewer states with `--every 4`.
+
 ## Tips for remote desktop
 
 - **Keep runs alive:** close the remote-desktop window (disconnect) instead of signing out.
