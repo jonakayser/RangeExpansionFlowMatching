@@ -243,6 +243,41 @@ Pillow >= 11. The checkout itself is not modified.
 - Re-run the rollout ablation (`scripts/ablate_rollout.py`) with the GPU model.
 - Add streaksim and the yeast movies.
 
+## Attention in the whole-trajectory model (CPU, `cpu_small`)
+
+Branch `claude/kymo-attention-179663100410013`, not merged. `refm.ml.kymo` gets three attention
+options and a cheap control, all off by default: `--t-attn`, `--t-attn-window`,
+`--a-attn-levels` and `--hist-film`. Each was compared with the same model without it, all
+trained for 6,000 steps on CPU at 128 bins and scored on the 12 cases of `cpu_small`. The tables,
+the decision rule and the caveats are in [`docs/benchmark_results.md`](docs/benchmark_results.md).
+Lower is better. The simulator makes 0.37 sector births per 100 steps.
+
+| Model | Final fraction (W1) | Takeover (W1, steps) | Survival (Brier) | Sector births / 100 steps | s / case |
+|---|---:|---:|---:|---:|---:|
+| No attention (baseline) | 0.017 | 1.0 | 0.023 | 0.22 | 6.8 |
+| Pooled history (control) | 0.015 | 1.0 | 0.020 | 0.24 | 6.7 |
+| Temporal attention | 0.017 | 1.0 | 0.022 | 0.22 | 8.7 |
+| Temporal attention, ±2 bins | 0.016 | 1.0 | 0.021 | 0.24 | 11.9 |
+| Temporal + angle attention | 0.018 | 1.0 | 0.021 | 0.24 | 9.1 |
+| PR #3 model (3,000 steps) | 0.040 | 1.7 | 0.030 | 0.26 | 6.5 |
+
+- **No variant passes the decision rule.** None improves sector births or survival by more than
+  the benchmark's sampling noise, so nothing goes to the GPU. Temporal + angle attention comes
+  closest: its birth rate moves 0.026 per 100 steps closer to the simulator's, but not
+  significantly.
+- **The cheap control does at least as well as attention**, at no extra sampling cost.
+- **Training twice as long did more than any option.** The final fraction improved from 0.040 to
+  0.017.
+- **128 bins cannot show the GPU problem.** Here the models make too few new sectors (0.6 times
+  the simulator's rate), while the 512-bin GPU model makes 2.5 times too many.
+
+**Next:**
+- Find out where the 512-bin model's extra sector births come from, for example thin sectors
+  flickering around the 50 % threshold. Attention is unlikely to fix local noise of that kind.
+- Whether attention helps against them can only be tested at 512 bins on the GPU. The rule does
+  not call for that run, so it is not set up here.
+- Train the baseline with a second seed, to measure how much two training runs differ.
+
 ## Benchmark results (GPU, `full`)
 
 48 fresh test colonies with 64 simulator restarts each, frames every 4 steps, compared at 512

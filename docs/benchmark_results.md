@@ -1,12 +1,231 @@
 # Benchmark results
 
-Two rounds so far, newest first:
+Three rounds so far, newest first:
 
+- attention in the whole-trajectory model, on CPU on `cpu_small` (branch
+  `claude/kymo-attention-179663100410013`, not merged);
 - the GPU models on the `full` suite (PR #4);
 - the CPU models on `cpu_small` (PR #3).
 
 [`benchmark.md`](benchmark.md) explains the suites and metrics. Lower is better, except for
 coverage, where 0.8 is ideal.
+
+## Attention in the whole-trajectory model (CPU, `cpu_small`)
+
+Branch `claude/kymo-attention-179663100410013`, not merged. The question is whether attention
+helps the whole-trajectory (kymograph) model. Early events decide late fates, for example whether
+a thin resistant sector survives or dies. In the plain U-Net, late frames see early frames only
+through coarse, downsampled levels, so a thin early sector may be blurred before it can affect
+late frames.
+
+Every option is off by default. With all of them off the model is the PR #3 model, output for
+output (`tests/test_kymo.py`). The tests also check each option on its own: rotating the input by
+whole bins of the coarsest level rotates the output the same way, as in the plain U-Net.
+
+| Option | Flag | What it adds |
+|---|---|---|
+| Temporal attention | `--t-attn` | In every U-Net level with at least 4 time rows, each angle bin attends along time. The history frames are extra keys. Positions are step numbers, encoded with rotary embeddings. Pre-norm, residual, conditioned on flow time with adaLN-Zero, so a new block starts as the identity. |
+| Angular window | `--t-attn-window 2` | Each bin also attends to the 2 neighbouring bins on each side, over time. |
+| Angle attention | `--a-attn-levels 2` | Attention around the ring at the 2 coarsest levels, with circular rotary encoding of whole-number frequencies. It keeps the plain U-Net's rotation symmetry (shifts by whole bins of the coarsest level). |
+| Pooled history (control) | `--hist-film` | History features averaged over the whole ring and added to the FiLM conditioning. Tests whether colony-wide fitness inference alone explains a gain. |
+
+All five models were trained in the cloud on 4 CPU cores. They share the data (`lattice_v2`),
+the seed (0), the number of steps (6,000) and every other setting: 128 bins, 16 future frames of
+8 steps, a history of 3 intervals of 8 steps, width 32, levels 1 2 2 4, batch 32. With the same
+seed every variant starts from exactly the baseline's function, because each new block starts as
+the identity. The baseline was retrained on this budget because the PR #3 model (`kymo_v2`,
+3,000 steps) was undertrained.
+
+| Model | Options | Parameters | Best step (of 6,000) | Best validation loss | Training |
+|---|---|---:|---:|---:|---:|
+| No attention (baseline) | – | 4.99M | 6,000 | 0.0170 | 3 h 52 min |
+| Pooled history (control) | `--hist-film` | 5.00M (+0.3 %) | 6,000 | 0.0170 | 3 h 52 min |
+| Temporal attention | `--t-attn` | 5.21M (+4.5 %) | 6,000 | 0.0166 | 3 h 10 min |
+| Temporal attention, ±2 bins | `--t-attn --t-attn-window 2` | 5.21M (+4.5 %) | 6,000 | 0.0166 | 4 h 26 min |
+| Temporal + angle attention | `--t-attn --a-attn-levels 2` | 5.64M (+13.1 %) | 6,000 | 0.0164 | 3 h 20 min |
+
+The training times are wall-clock times on shared cores: the baseline and the control ran on one
+thread each, the attention models on two, two or three runs at a time. They cannot be compared
+between rows.
+
+Suite checksum `fa73087b219bf4778f8561b9eead6ed1e45f8dcfce88ba5eb045d6aa212d4d4d`, the same 12
+cases and 32 simulator restarts as in PR #3. Each method sampled 32 futures per case. The
+whole-trajectory models were scored on 4 threads with nothing else running, so their times per
+case can be compared.
+
+### Decision rule
+
+The rule was fixed before the attention variants were scored. A variant goes to the GPU only if
+it improves on the baseline in sector births or in survival Brier, without making the
+final-fraction W1 or takeover W1 worse, over all 12 cases.
+
+- **Improves:** all three of these hold:
+  - the mean paired difference over cases is below zero;
+  - its 90 % bootstrap interval lies entirely below zero;
+  - the mean improvement is larger than any shift inside the 90 % interval of the baseline
+    scored again with another sampling seed. That repeat measures the sampling noise.
+- **Worsens:** the 90 % interval lies entirely above zero.
+
+Sector births count as the distance to the simulator's rate, not the raw rate. At 128 bins the
+models make fewer births than the simulator (0.22–0.26 against 0.37 per 100 steps), so fewer
+births is not automatically better.
+
+All models are sampled with the same noise for a given seed, so the differences between models
+are less noisy than the difference between two sampling seeds. The repeat is therefore a
+conservative yardstick for sampling noise. Training noise is a separate question: each model was
+trained once, so how much two training runs of the same model differ is not measured.
+
+### All 12 cases
+
+| Method | Final fraction (W1) | Takeover (W1, steps) | Survival (Brier) | Radius drift (cells) | Sector births / 100 steps | Coverage 80 % | s / case |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| *noise floor* | 0.004 | 0.3 | 0.001 | 1 | 0.37 (simulator) | | |
+| No attention (baseline) | 0.017 | 1.0 | 0.023 | 11 | 0.22 (0.6×) | 0.43 | 6.8 |
+| Pooled history (control) | 0.015 | 1.0 | 0.020 | 11 | 0.24 (0.7×) | 0.44 | 6.7 |
+| Temporal attention | 0.017 | 1.0 | 0.022 | 10 | 0.22 (0.6×) | 0.44 | 8.7 |
+| Temporal attention, ±2 bins | 0.016 | 1.0 | 0.021 | 10 | 0.24 (0.6×) | 0.43 | 11.9 |
+| Temporal + angle attention | 0.018 | 1.0 | 0.021 | 10 | 0.24 (0.7×) | 0.48 | 9.1 |
+| Boundary walk (fitted on lattice_v2) | 0.026 | 5.1 | 0.006 | 27 | 0.59 (1.6×) | 0.65 | 0.1 |
+| Step-by-step flow + 3 intervals of history | 0.024 | 2.1 | 0.022 | 16 | 0.21 (0.6×) | 0.78 | 21.6 |
+| PR #3 whole-trajectory model (3,000 steps) | 0.040 | 1.7 | 0.030 | 25 | 0.26 (0.7×) | 0.16 | 6.5 |
+
+Each model against the baseline, case by case: the mean difference (negative is better), its
+90 % bootstrap interval over cases, and the number of cases better / worse. The last row scores
+the baseline again with another sampling seed.
+
+| Variant − baseline | Final fraction (W1) | Takeover (W1, steps) | Survival (Brier) | Radius drift (cells) | Distance to the simulator's birth rate |
+|---|---|---|---|---|---|
+| PR #3 whole-trajectory model (3,000 steps) | +0.023 (+0.014 to +0.038), 0/12 | +0.62 (+0.10 to +1.16), 0/3 | +0.0068 (-0.0006 to +0.0153), 1/6 | +14.5 (+6.0 to +23.8), 3/9 | -0.002 (-0.079 to +0.065), 3/4 |
+| Pooled history (control) | -0.002 (-0.003 to -0.001), 8/4 | -0.07 (-0.17 to +0.00), 2/1 | -0.0029 (-0.0059 to -0.0005), 5/1 | -0.0 (-0.9 to +1.0), 8/4 | +0.004 (-0.043 to +0.045), 2/3 |
+| Temporal attention | +0.000 (-0.002 to +0.003), 5/7 | -0.06 (-0.17 to -0.00), 3/0 | -0.0013 (-0.0045 to +0.0022), 4/2 | -0.5 (-1.9 to +0.9), 7/5 | -0.008 (-0.041 to +0.022), 3/3 |
+| Temporal attention, ±2 bins | -0.001 (-0.002 to +0.001), 7/5 | +0.01 (-0.06 to +0.08), 1/2 | -0.0020 (-0.0039 to -0.0003), 4/1 | -1.2 (-3.4 to +0.9), 8/4 | -0.010 (-0.024 to +0.002), 4/2 |
+| Temporal + angle attention | +0.001 (-0.002 to +0.005), 5/7 | +0.00 (-0.04 to +0.05), 2/1 | -0.0024 (-0.0073 to +0.0010), 3/2 | -0.6 (-2.4 to +1.3), 7/5 | -0.026 (-0.059 to +0.002), 4/2 |
+| *same baseline, other sampling seed (noise)* | +0.001 (-0.004 to +0.006), 7/5 | +0.00 (-0.06 to +0.06), 1/2 | +0.0036 (-0.0022 to +0.0096), 2/4 | +0.3 (-2.8 to +3.9), 7/5 | -0.006 (-0.024 to +0.012), 4/2 |
+
+### Untreated cases (3)
+
+| Method | Final fraction (W1) | Takeover (W1, steps) | Survival (Brier) | Radius drift (cells) | Sector births / 100 steps | Coverage 80 % | s / case |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| *noise floor* | 0.004 | – | 0.000 | 0 | 0.42 (simulator) | | |
+| No attention (baseline) | 0.019 | – | 0.026 | 4 | 0.20 (0.5×) | 0.42 | 6.8 |
+| Pooled history (control) | 0.017 | – | 0.020 | 4 | 0.33 (0.8×) | 0.47 | 6.7 |
+| Temporal attention | 0.018 | – | 0.024 | 3 | 0.13 (0.3×) | 0.51 | 8.7 |
+| Temporal attention, ±2 bins | 0.021 | – | 0.025 | 1 | 0.23 (0.5×) | 0.46 | 11.9 |
+| Temporal + angle attention | 0.024 | – | 0.026 | 2 | 0.15 (0.4×) | 0.29 | 9.1 |
+| Boundary walk (fitted on lattice_v2) | 0.013 | – | 0.005 | 3 | 0.87 (2.1×) | 0.75 | 0.1 |
+| Step-by-step flow + 3 intervals of history | 0.016 | – | 0.012 | 23 | 0.37 (0.9×) | 0.92 | 21.6 |
+| PR #3 whole-trajectory model (3,000 steps) | 0.037 | – | 0.039 | 8 | 0.28 (0.7×) | 0.32 | 6.5 |
+
+### Near-neutral cases (8, |s| < 0.05)
+
+| Method | Final fraction (W1) | Takeover (W1, steps) | Survival (Brier) | Radius drift (cells) | Sector births / 100 steps | Coverage 80 % | s / case |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| *noise floor* | 0.006 | 0.4 | 0.002 | 1 | 0.55 (simulator) | | |
+| No attention (baseline) | 0.022 | 1.6 | 0.029 | 12 | 0.33 (0.6×) | 0.47 | 6.8 |
+| Pooled history (control) | 0.020 | 1.5 | 0.025 | 12 | 0.36 (0.7×) | 0.48 | 6.7 |
+| Temporal attention | 0.024 | 1.5 | 0.027 | 12 | 0.34 (0.6×) | 0.47 | 8.7 |
+| Temporal attention, ±2 bins | 0.022 | 1.6 | 0.026 | 10 | 0.36 (0.6×) | 0.47 | 11.9 |
+| Temporal + angle attention | 0.025 | 1.6 | 0.026 | 12 | 0.36 (0.7×) | 0.45 | 9.1 |
+| Boundary walk (fitted on lattice_v2) | 0.036 | 7.7 | 0.007 | 39 | 0.86 (1.6×) | 0.55 | 0.1 |
+| Step-by-step flow + 3 intervals of history | 0.035 | 3.2 | 0.027 | 13 | 0.32 (0.6×) | 0.69 | 21.6 |
+| PR #3 whole-trajectory model (3,000 steps) | 0.049 | 2.5 | 0.037 | 24 | 0.39 (0.7×) | 0.25 | 6.5 |
+
+The paired comparison for every group is printed by `bench_compare.py` (see below).
+
+### Decision
+
+| Variant | Sector births (distance to the simulator) | Survival (Brier) | Final fraction (W1) | Takeover (W1) | Goes to the GPU |
+|---|---|---|---|---|---|
+| Pooled history (control) | no clear change | better, within sampling noise | better, within sampling noise | no clear change | no |
+| Temporal attention | no clear change | no clear change | no clear change | better | no |
+| Temporal attention, ±2 bins | no clear change | better, within sampling noise | no clear change | no clear change | no |
+| Temporal + angle attention | no clear change | no clear change | no clear change | no clear change | no |
+
+No variant goes to the GPU, so this branch adds no GPU configuration.
+
+### Findings
+
+- **No variant passes.** Over all 12 cases, none changes sector births or survival by more than
+  the sampling noise, and none makes the final fraction or takeover worse. Two near misses, neither
+  of which counts under the rule:
+  - **Temporal + angle attention** brings the birth rate 0.026 per 100 steps closer to the
+    simulator's, a little more than the sampling noise (0.024), but its 90 % interval reaches zero
+    (−0.059 to +0.002). It does pass on two overlapping subgroups: the 9 treated cases (−0.041,
+    −0.079 to −0.005) and the 6 where resistance has a cost. The rule decides on all cases,
+    though, and among the 48 subgroup checks (four variants, six groups, two metrics) a couple of
+    passes are expected by chance. The change is also upwards (0.22 → 0.24 births per 100 steps,
+    against the simulator's 0.37). At 128 bins the models make too few births, while the 512-bin
+    GPU model makes too many, so this says nothing about the GPU problem.
+  - **Temporal attention** improves takeover by 0.06 steps (−0.17 to −0.002), just beyond the
+    sampling noise (0.058). Takeover only guards against harm in the rule, and 0.06 steps is
+    small next to the baseline's 1.0.
+
+  The only significant worsening in any subgroup is just as small: the ±2-bin window worsens the
+  final fraction by 0.0015 on the 6 cases where resistance is an advantage.
+- **The cheap control does at least as well as attention.** Pooled history has the best final
+  fraction (0.015) and survival (0.020) of the five models: over all cases, and on the untreated
+  and near-neutral cases. It costs no sampling time. Its gains are consistent (final fraction
+  better in 8 of 12 cases, both intervals below zero) but smaller than the sampling noise. The
+  small gains seen here therefore do not need attention.
+- **Training longer was the large gain.** The same model trained for 6,000 instead of 3,000 steps:
+  - final fraction 0.040 → 0.017;
+  - takeover 1.7 → 1.0 steps;
+  - survival 0.030 → 0.023;
+  - radius drift 25 → 11 cells;
+  - coverage 0.16 → 0.43;
+  - fractional bins 9.2 % → 5.7 % (simulator 4.6 %).
+
+  The 3,000-step model is worse on the final fraction in all 12 cases. This shows what a real
+  difference looks like in the paired comparison. All five validation losses were still falling
+  at step 6,000; the baseline's was 0.0177, 0.0173 and 0.0170 at steps 5,000, 5,500 and 6,000.
+- **The 6,000-step models have the best final fraction and takeover of the CPU methods.** They
+  reach 0.015–0.018 and 1.0 steps, against 0.024 and 2.1 for the step-by-step model with
+  history and 0.026 and 5.1 for the walk. That matches the GPU whole-trajectory model on these
+  two scores (0.018 and 1.0 on `cpu_small`). They are still behind it on survival (0.020–0.023
+  against 0.010) and coverage (0.43–0.48 against 0.72). The walk still predicts per-sector
+  survival best (0.006).
+- **Lower validation loss, same scores.** The three attention variants end with a lower
+  validation loss than the baseline (0.0164–0.0166 against 0.0170), but none scores measurably
+  better. The control has the baseline's validation loss and the best scores.
+- **Attention costs sampling time.** Relative to the baseline's time per case (on 4 threads):
+  - 1.3 times for temporal attention, with or without angle attention;
+  - 1.75 times with the ±2-bin window.
+- **Untreated colonies stay the weakest.** Every 6,000-step model is off by 0.017–0.024 on the
+  final fraction there. The walk is off by 0.013, and the step-by-step model with history by
+  0.016. With 3 cases the bootstrap is unreliable: even the baseline scored twice differs
+  "significantly" there (−0.004, −0.006 to −0.001).
+
+### Caveats
+
+- **One training seed per model.** The repeat measures the benchmark's sampling noise only.
+- **The angle-attention variant has 13 % more parameters**, the other attention variants 4.5 %.
+- **Small groups.** There are 12 cases in all: 8 near-neutral and 3 untreated. Group results are
+  reported but not used for the decision.
+- **The ground truth is nearly deterministic** given the lattice state (`benchmark.md`). This
+  makes coverage pessimistic for every ring-based model.
+- **128 bins.** The spurious-sector problem (2.5 times the simulator's rate) was measured on the
+  GPU model at 512 bins. At 128 bins the models make too few births rather than too many, so
+  births say less here.
+
+### Reproducing
+
+Train the five models (3–4.5 hours each on one or two threads):
+
+```
+python scripts/train_kymo.py --data data/lattice_v2 --steps 6000 --seed 0 --log-every 100 --eval-every 500 --threads 1 --out runs/kymo6k_base
+python scripts/train_kymo.py --data data/lattice_v2 --steps 6000 --seed 0 --log-every 100 --eval-every 500 --threads 1 --out runs/kymo6k_histfilm --hist-film
+python scripts/train_kymo.py --data data/lattice_v2 --steps 6000 --seed 0 --log-every 100 --eval-every 500 --threads 2 --out runs/kymo6k_time --t-attn
+python scripts/train_kymo.py --data data/lattice_v2 --steps 6000 --seed 0 --log-every 100 --eval-every 500 --threads 2 --out runs/kymo6k_time_win --t-attn --t-attn-window 2
+python scripts/train_kymo.py --data data/lattice_v2 --steps 6000 --seed 0 --log-every 100 --eval-every 500 --threads 2 --out runs/kymo6k_time_angle --t-attn --a-attn-levels 2
+```
+
+Score them, score the baseline again with another sampling seed, and compare case by case:
+
+```
+python scripts/bench_run.py --suite cpu_small --threads 4 --method kymo:runs/kymo6k_base --method kymo:runs/kymo6k_histfilm --method kymo:runs/kymo6k_time --method kymo:runs/kymo6k_time_win --method kymo:runs/kymo6k_time_angle --method kymo:runs/kymo_v2
+python scripts/bench_run.py --suite cpu_small --threads 4 --seed 1 --out results/bench_seed1 --method kymo:runs/kymo6k_base
+python scripts/bench_compare.py --suite cpu_small --baseline kymo:kymo6k_base --method kymo:kymo_v2 --method kymo:kymo6k_histfilm --method kymo:kymo6k_time --method kymo:kymo6k_time_win --method kymo:kymo6k_time_angle --repeat results/bench_seed1
+```
 
 ## GPU models on the `full` suite
 
