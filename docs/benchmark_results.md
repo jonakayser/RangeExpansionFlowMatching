@@ -1,7 +1,9 @@
 # Benchmark results
 
-Three rounds so far, newest first:
+Four rounds so far, newest first:
 
+- temporal + angle attention in the whole-trajectory model, on the GPU on `full`, two training
+  seeds (same branch);
 - attention in the whole-trajectory model, on CPU on `cpu_small` (branch
   `claude/kymo-attention-179663100410013`, not merged);
 - the GPU models on the `full` suite (PR #4);
@@ -9,6 +11,182 @@ Three rounds so far, newest first:
 
 [`benchmark.md`](benchmark.md) explains the suites and metrics. Lower is better, except for
 coverage, where 0.8 is ideal.
+
+## Temporal + angle attention on the GPU (`full`, two training seeds)
+
+Branch `claude/kymo-attention-179663100410013`, not merged. The CPU round (next section) sent no
+variant to the GPU. Temporal + angle attention (`--t-attn --a-attn-levels 2`) was trained at GPU
+size anyway, to test whether attention helps where the CPU could not look: at 512 bins, where the
+plain model makes too many new sectors.
+
+**Answer: no.** With either training seed, attention makes the final resistant fraction and the
+radius worse and does not improve survival. Sampling takes 1.6 times as long.
+
+### Models
+
+Four models with the settings of `kymo_v2_gpu` (`gpu_windows.md`, section 5): 512 bins, 32 future
+frames of 4 steps, a history of 6 intervals of 4 steps, width 64, levels 1 2 2 4 4, batch 32,
+20,000 steps. Only the seed and the attention flags differ. Plain seed 0 is the PR #4 model.
+
+| Model | Options | Seed | Parameters | Best step (of 20,000) | Best validation loss |
+|---|---|---:|---:|---:|---:|
+| Plain (`kymo_v2_gpu`) | – | 0 | 29.40M | 18,000 | 0.0128 |
+| Plain (`kymo_v2_gpu_seed1`) | – | 1 | 29.40M | 18,000 | 0.0127 |
+| Attention (`kymo_axial_v2_gpu`) | `--t-attn --a-attn-levels 2` | 0 | 32.56M (+10.8 %) | 16,000 | 0.0128 |
+| Attention (`kymo_axial_v2_gpu_seed1`) | `--t-attn --a-attn-levels 2` | 1 | 32.56M (+10.8 %) | 16,000 | 0.0128 |
+
+None overfits: the attention models' validation loss rises only to 0.0130 at step 20,000, and the
+plain models' stays at 0.0128. On an idle RTX 4090 a training step takes about 0.32 s plain and
+0.43 s with attention, so 1 h 50 min against 2 h 25 min.
+
+All four were scored on an idle GPU, 64 futures per case, sampling seed 0. The plain seed-0 model
+was also scored with sampling seed 1, to measure the sampling noise.
+
+### Decision rule
+
+The CPU rule (next section), on all 48 cases: attention must improve sector births (distance to
+the simulator's rate) or survival, without making the final fraction or takeover worse. With two
+training seeds per variant, a gain must also hold for both seeds and be larger than the
+difference between the two plain seeds.
+
+### All 48 cases
+
+| Model | Final fraction (W1) | Takeover (W1, steps) | Survival (Brier) | Radius drift (cells) | Sector births / 100 steps | Coverage 80 % | s / case |
+|---|---:|---:|---:|---:|---:|---:|---:|
+| *noise floor* | 0.004 | 0.2 | 0.001 | 1 | 0.145 (simulator) | | |
+| Plain, seed 0 | **0.028** | **0.86** | **0.011** | **12** | 0.19 (1.3×) | 0.80 | 2.7 |
+| Plain, seed 1 | 0.035 | 1.00 | 0.012 | 14 | 0.33 (2.3×) | 0.83 | 2.7 |
+| Attention, seed 0 | 0.062 | 0.94 | 0.014 | 28 | 0.46 (3.1×) | 0.77 | 4.3 |
+| Attention, seed 1 | 0.044 | 0.88 | 0.015 | 20 | 0.25 (1.7×) | 0.79 | 4.3 |
+
+Case by case: the mean difference (negative is better), its 90 % bootstrap interval over cases,
+and the number of cases better / worse. The last two rows show how far a score moves when the
+plain model is trained again with another seed, and when it is only sampled again.
+
+| Comparison | Final fraction (W1) | Takeover (W1, steps) | Survival (Brier) | Radius drift (cells) | Distance to the simulator's birth rate |
+|---|---|---|---|---|---|
+| Attention seed 0 − plain seed 0 | +0.035 (+0.013 to +0.060), 14/31 | +0.08 (-0.22 to +0.37), 4/14 | +0.0037 (-0.0001 to +0.0083), 11/20 | +16.8 (+6.4 to +28.6), 19/29 | +0.249 (+0.102 to +0.425), 10/29 |
+| Attention seed 1 − plain seed 1 | +0.009 (+0.002 to +0.017), 23/21 | -0.12 (-0.32 to +0.07), 9/7 | +0.0027 (-0.0013 to +0.0067), 13/18 | +6.2 (+2.2 to +10.9), 18/30 | -0.045 (-0.076 to -0.015), 26/15 |
+| Attention seed 1 − plain seed 0 | +0.017 (+0.007 to +0.027), 18/26 | +0.02 (-0.11 to +0.15), 6/8 | +0.0040 (-0.0010 to +0.0091), 11/22 | +8.6 (+3.6 to +14.4), 24/24 | +0.060 (+0.030 to +0.094), 11/26 |
+| Attention seed 0 − plain seed 1 | +0.027 (+0.009 to +0.050), 20/27 | -0.07 (-0.37 to +0.23), 7/11 | +0.0023 (-0.0014 to +0.0063), 14/18 | +14.4 (+5.4 to +24.8), 17/31 | +0.144 (+0.014 to +0.300), 19/19 |
+| *Plain seed 1 − plain seed 0 (training noise)* | +0.008 (+0.002 to +0.014), 13/34 | +0.14 (+0.01 to +0.29), 5/10 | +0.0014 (-0.0016 to +0.0043), 13/19 | +2.4 (-0.5 to +5.4), 25/23 | +0.105 (+0.064 to +0.148), 12/29 |
+| *Plain seed 0, other sampling seed (sampling noise)* | +0.001 (-0.002 to +0.003), 20/26 | +0.01 (-0.06 to +0.08), 6/8 | +0.0001 (-0.0014 to +0.0017), 14/14 | +0.6 (-0.7 to +1.9), 21/27 | +0.001 (-0.014 to +0.017), 19/18 |
+
+### By group
+
+Final fraction (W1):
+
+| Group | Plain, seed 0 | Plain, seed 1 | Attention, seed 0 | Attention, seed 1 |
+|---|---:|---:|---:|---:|
+| Untreated (9) | 0.043 | 0.037 | 0.028 | 0.044 |
+| Treated (39) | 0.024 | 0.035 | 0.071 | 0.044 |
+| Resistance favoured (24) | 0.020 | 0.018 | 0.013 | 0.019 |
+| Resistance costly (24) | 0.036 | 0.052 | 0.112 | 0.070 |
+| Near-neutral (32) | 0.038 | 0.042 | 0.051 | 0.057 |
+| Moderate (16) | 0.007 | 0.022 | 0.085 | 0.019 |
+
+Where resistance is costly, attention is also worse on survival (0.026 and 0.025 against 0.016
+and 0.017) and on radius drift (52 and 34 cells against 17 and 22).
+
+### Where attention fails
+
+Mean resistant fraction of the front at step 158 (simulator: mean of 64 restarts; models: mean of
+64 sampled futures):
+
+| Case | s | Treatment from | Resistant at step 30 | Simulator | Plain, seed 0 | Plain, seed 1 | Attention, seed 0 | Attention, seed 1 |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| c33 | +0.103 | 46 | 0.001 | 0.000 | 0.001 | 0.060 | 0.224 | 0.006 |
+| c39 | +0.131 | 46 | 0.000 | 0.000 | 0.001 | 0.028 | 0.548 | 0.000 |
+| c45 | +0.109 | 46 | 0.000 | 0.000 | 0.000 | 0.058 | 0.309 | 0.005 |
+| c05 | +0.034 | 62 | 0.080 | 0.424 | 0.512 | 0.559 | 0.644 | 0.675 |
+| c27 | +0.043 | 46 | 0.052 | 0.637 | 0.700 | 0.695 | 0.840 | 0.811 |
+
+- **Too much resistance under early treatment, in both attention seeds.** Where resistance is
+  costly and treatment starts early, both attention models predict more resistance than the
+  simulator and more than either plain model (c05, c27). More resistance means a front that keeps
+  growing under treatment, hence the radius drift.
+- **Resistance from nothing, seed 0 only.** c33, c39 and c45 have no resistant cells left at the
+  front by step 30, and treatment from step 46 stops the colony. The simulator stays at 0 %.
+  Attention seed 0 invents resistant sectors that grow to 22–55 % of the front. Attention seed 1
+  does not (under 1 %), and plain seed 1 does a little (3–6 %). Colonies without resistance that
+  are treated late or never (c25, c37, c43) stay at 0 % in all four models.
+- **Not a sampling error.** With 100 Euler steps instead of 20, attention seed 0 still ends c39
+  at 0.46 (plain seed 0: 0.002).
+- **Also at 128 bins.** Scored on `cpu_small`, attention seed 0 makes the same mistake on that
+  suite's one such colony (c09: 0.28; plain seed 0: 0.002). The CPU attention model did not: its
+  mean final fraction over the 12 cases was 0.018, which an error of 0.28 in one case would have
+  pushed to at least 0.023.
+
+### Decision
+
+| Seeds compared | Sector births (distance to the simulator) | Survival (Brier) | Final fraction (W1) | Takeover (W1) |
+|---|---|---|---|---|
+| Seed 0 with seed 0 | worse | no clear change | worse | no clear change |
+| Seed 1 with seed 1 | better, but less than the training noise (0.045 against 0.105) | no clear change | worse | no clear change |
+
+Attention fails the rule with both seeds.
+
+### Findings
+
+- **Worse with both seeds.** In all four pairings of an attention model with a plain model, the
+  final fraction and the radius drift are worse, with every interval above zero. Survival is
+  worse by 0.002–0.004 each time, not significantly. Takeover does not change clearly.
+- **No group gains with both seeds.** Attention seed 0 has the best final fraction on untreated
+  colonies (0.028) and where resistance is favoured (0.013), but attention seed 1 is no better
+  than the plain models there (0.044 and 0.019).
+- **Attention does not fix the extra sector births.** The plain models make 1.3 and 2.3 times
+  the simulator's rate, the attention models 3.1 and 1.7 times.
+- **The "2.5 times" quoted for the GPU model was a different count.** PR #4 and the CPU round
+  quote `spurious_sectors`: sectors with no ancestor at the start, 0.075 per frame for plain
+  seed 0. The birth metric added on this branch gives 1.3 times the simulator's rate for the
+  same model.
+- **Training two models of the same kind differs by much more than sampling twice.** Plain seed 1
+  is worse than plain seed 0 on the final fraction (+0.008, +0.002 to +0.014), on takeover
+  (+0.14 steps) and on births (+0.105). On every metric except survival, this shift lies outside
+  the 90 % interval of the sampling noise. The PR #4 model is the better of the two seeds. A
+  comparison of one trained model per variant cannot resolve differences of this size.
+- **The validation loss cannot tell these models apart.** All four reach 0.0127–0.0128.
+- **Attention costs:** 10.8 % more parameters, 1.35 times the training time per step and 1.6 times
+  the sampling time.
+
+### Caveats
+
+- **Two training seeds per variant.** Enough to show that the harm is not one bad seed, not
+  enough to measure the spread between seeds well.
+- **One attention configuration.** Temporal attention alone, the ±2-bin window and the
+  pooled-history control were not trained on the GPU.
+- **Mechanism untested.** A likely reason: attention lets a bin draw on the whole ring and the
+  whole time window, so the model can apply "treated colonies turn resistant" where no resistant
+  cell is nearby. The plain U-Net sees only nearby bins at fine levels.
+- **The ground truth is nearly deterministic** given the lattice state (`benchmark.md`).
+
+### Next
+
+- Train at least two seeds of any variant before deciding on it.
+- The pooled-history control did at least as well as attention on CPU and costs nothing at
+  sampling time. It is the one option from the CPU round not yet tried on the GPU.
+- Check how often the training data contains colonies that are early-treated and have no
+  resistance left.
+
+### Reproducing
+
+Train the three new models (about 2 and 2.5 hours on an RTX 4090), on top of `kymo_v2_gpu`:
+
+```
+python scripts/train_kymo.py --data data/lattice_v2 --out runs/kymo_axial_v2_gpu --n-bins 512 --frames 32 --dt 4 --history 6 --width 64 --mults 1 2 2 4 4 --batch-size 32 --steps 20000 --warmup 1000 --log-every 200 --eval-every 2000 --device cuda --t-attn --a-attn-levels 2
+python scripts/train_kymo.py --data data/lattice_v2 --out runs/kymo_v2_gpu_seed1 --n-bins 512 --frames 32 --dt 4 --history 6 --width 64 --mults 1 2 2 4 4 --batch-size 32 --steps 20000 --warmup 1000 --log-every 200 --eval-every 2000 --device cuda --seed 1
+python scripts/train_kymo.py --data data/lattice_v2 --out runs/kymo_axial_v2_gpu_seed1 --n-bins 512 --frames 32 --dt 4 --history 6 --width 64 --mults 1 2 2 4 4 --batch-size 32 --steps 20000 --warmup 1000 --log-every 200 --eval-every 2000 --device cuda --t-attn --a-attn-levels 2 --seed 1
+```
+
+Score them, score the plain model again with another sampling seed, and compare case by case with
+each plain seed:
+
+```
+python scripts/bench_run.py --suite full --device cuda --method kymo:runs/kymo_v2_gpu --method kymo:runs/kymo_axial_v2_gpu --method kymo:runs/kymo_v2_gpu_seed1 --method kymo:runs/kymo_axial_v2_gpu_seed1
+python scripts/bench_run.py --suite full --device cuda --seed 1 --out results/bench_seed1 --method kymo:runs/kymo_v2_gpu
+python scripts/bench_compare.py --suite full --baseline kymo:kymo_v2_gpu --method kymo:kymo_axial_v2_gpu --method kymo:kymo_v2_gpu_seed1 --method kymo:kymo_axial_v2_gpu_seed1 --repeat results/bench_seed1
+python scripts/bench_compare.py --suite full --baseline kymo:kymo_v2_gpu_seed1 --method kymo:kymo_axial_v2_gpu_seed1 --method kymo:kymo_axial_v2_gpu
+```
 
 ## Attention in the whole-trajectory model (CPU, `cpu_small`)
 
@@ -141,7 +319,8 @@ The paired comparison for every group is printed by `bench_compare.py` (see belo
 | Temporal attention, ±2 bins | no clear change | better, within sampling noise | no clear change | no clear change | no |
 | Temporal + angle attention | no clear change | no clear change | no clear change | no clear change | no |
 
-No variant goes to the GPU, so this branch adds no GPU configuration.
+No variant goes to the GPU. Temporal + angle attention was trained there anyway, with two seeds;
+it makes the GPU model worse (previous section).
 
 ### Findings
 
@@ -205,7 +384,9 @@ No variant goes to the GPU, so this branch adds no GPU configuration.
   makes coverage pessimistic for every ring-based model.
 - **128 bins.** The spurious-sector problem (2.5 times the simulator's rate) was measured on the
   GPU model at 512 bins. At 128 bins the models make too few births rather than too many, so
-  births say less here.
+  births say less here. (The 2.5 times counts sectors without an ancestor at the start. By the
+  birth metric the 512-bin model makes 1.3 times the simulator's rate; see the previous
+  section.)
 
 ### Reproducing
 

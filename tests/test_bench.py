@@ -132,6 +132,25 @@ def test_compare_methods_with_a_repeat_of_the_baseline(tiny, tmp_path):
         compare_methods(tiny, out, walk.label, ["persistence"], repeat_dir=out)
 
 
+def test_compare_script_prints_to_a_cp1252_stdout(tiny, tmp_path):
+    """A redirected stdout on Windows is cp1252, which has no "−"; the script must still print."""
+    import os
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    walk = BoundaryWalkMethod(BoundaryWalk(alpha=0.8, diffusion=5.0))
+    walk.n_bins = 64
+    for m in (Persistence(n_bins=64), walk):
+        run_method(m, tiny, tmp_path / tiny.name, log=lambda s: None)
+    script = Path(__file__).resolve().parents[1] / "scripts" / "bench_compare.py"
+    proc = subprocess.run([sys.executable, str(script), "--suite", tiny.name, "--bench-dir", str(tiny.parent),
+                           "--out", str(tmp_path), "--baseline", walk.label, "--method", "persistence"],
+                          capture_output=True, env={**os.environ, "PYTHONIOENCODING": "cp1252"})
+    assert proc.returncode == 0, proc.stderr.decode(errors="replace")
+    assert "method − baseline" in proc.stdout.decode("utf-8")
+
+
 def test_baselines_run_at_a_multiple_of_the_evaluation_resolution(tmp_path):
     assert [baseline_bins(n) for n in (None, 32, 128, 256, 512, 96)] == [256, 256, 256, 256, 512, 288]
     assert make_method("persistence", eval_bins=128).n_bins == 256

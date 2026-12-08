@@ -243,6 +243,32 @@ Pillow >= 11. The checkout itself is not modified.
 - Re-run the rollout ablation (`scripts/ablate_rollout.py`) with the GPU model.
 - Add streaksim and the yeast movies.
 
+## Attention in the whole-trajectory model (GPU, `full`)
+
+Temporal + angle attention (`--t-attn --a-attn-levels 2`) trained at GPU size, with two training
+seeds. The plain model also got a second seed. All four were scored on the 48 cases of `full`.
+The tables, the failure cases and the commands are in
+[`docs/benchmark_results.md`](docs/benchmark_results.md). The simulator makes 0.145 sector births
+per 100 steps.
+
+| Model | Final fraction (W1) | Takeover (W1, steps) | Survival (Brier) | Radius drift (cells) | Sector births / 100 steps | s / case |
+|---|---:|---:|---:|---:|---:|---:|
+| Plain, seed 0 (PR #4) | **0.028** | **0.86** | **0.011** | **12** | 0.19 (1.3×) | 2.7 |
+| Plain, seed 1 | 0.035 | 1.00 | 0.012 | 14 | 0.33 (2.3×) | 2.7 |
+| Attention, seed 0 | 0.062 | 0.94 | 0.014 | 28 | 0.46 (3.1×) | 4.3 |
+| Attention, seed 1 | 0.044 | 0.88 | 0.015 | 20 | 0.25 (1.7×) | 4.3 |
+
+- **Attention does not help.** In all four pairings with a plain model, case by case, the final
+  fraction and the radius drift are worse, with the 90 % intervals above zero. Survival is a
+  little worse, takeover unchanged, and sampling takes 1.6 times as long.
+- **The harm is in early-treated colonies where resistance is costly.** Both attention models
+  predict too much resistance there. Attention seed 0 also invents resistant sectors, up to 55 %
+  of the front, in three colonies that have no resistance left; the simulator stays at 0 %.
+- **Two training seeds differ much more than two sampling seeds.** Plain seed 1 is worse than
+  plain seed 0 on the final fraction (+0.008, interval +0.002 to +0.014), against +0.001 for
+  sampling the same model again. Any variant needs at least two seeds.
+- **The validation loss is the same for all four** (0.0127–0.0128).
+
 ## Attention in the whole-trajectory model (CPU, `cpu_small`)
 
 Branch `claude/kymo-attention-179663100410013`, not merged. `refm.ml.kymo` gets three attention
@@ -269,14 +295,13 @@ Lower is better. The simulator makes 0.37 sector births per 100 steps.
 - **Training twice as long did more than any option.** The final fraction improved from 0.040 to
   0.017.
 - **128 bins cannot show the GPU problem.** Here the models make too few new sectors (0.6 times
-  the simulator's rate), while the 512-bin GPU model makes 2.5 times too many.
+  the simulator's rate), while the 512-bin GPU model makes too many (1.3 times by the birth
+  metric; the 2.5 times quoted before counted sectors without an ancestor at the start).
 
 **Next:**
 - Find out where the 512-bin model's extra sector births come from, for example thin sectors
-  flickering around the 50 % threshold. Attention is unlikely to fix local noise of that kind.
-- Whether attention helps against them can only be tested at 512 bins on the GPU. The rule does
-  not call for that run, so it is not set up here.
-- Train the baseline with a second seed, to measure how much two training runs differ.
+  flickering around the 50 % threshold. Attention does not fix them (previous section).
+- The pooled-history control is the one option from this round not yet tried on the GPU.
 
 ## Benchmark results (GPU, `full`)
 
