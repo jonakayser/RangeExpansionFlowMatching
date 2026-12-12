@@ -14,12 +14,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import sys
 from pathlib import Path
 
 from refm.bench.compare import compare_methods, compare_report
 
 
 def main() -> None:
+    # The report contains "−", which a redirected stdout on Windows (cp1252) cannot encode.
+    if hasattr(sys.stdout, "reconfigure"):
+        sys.stdout.reconfigure(encoding="utf-8")
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--suite", default="cpu_small")
     ap.add_argument("--bench-dir", default="data/bench")

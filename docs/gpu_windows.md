@@ -200,6 +200,14 @@ python scripts/export_denoising.py --model runs/kymo_v2_gpu --suite full --cases
 Pick cases from `data/bench/full/manifest.json`. At 512 bins × 32 frames the JSON is about
 8 times larger than the CPU one, so export fewer states with `--every 4`.
 
+### Testing a variant of the whole-trajectory model
+
+Train the variant with `--seed 0` and `--seed 1`, and the plain model with `--seed 1` as well
+(`kymo_v2_gpu` is seed 0). Then compare each variant with the plain model of the same seed
+(`bench_compare.py`). Two training seeds of the plain model differ far more than two sampling
+seeds, so one trained model per variant is not enough. The attention test in
+[`benchmark_results.md`](benchmark_results.md) lists the commands as run.
+
 ## Tips for remote desktop
 
 - **Keep runs alive:** close the remote-desktop window (disconnect) instead of signing out.
