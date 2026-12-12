@@ -16,9 +16,9 @@ from .bench.build import load_case
 from .data.format import RingTrajectory
 from .ml.data import Encoding
 
-SENS = np.array([46, 224, 138], float) / 255
-RES = np.array([255, 63, 164], float) / 255
-BG = np.array([5, 6, 7], float) / 255
+SENS = np.array([65, 105, 225], float) / 255  # sensitive (wild type): royal blue
+RES = np.array([218, 165, 32], float) / 255  # resistant (mutant): goldenrod
+BG = np.array([0, 0, 0], float)
 
 
 @dataclass
